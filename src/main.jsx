@@ -1,7 +1,6 @@
 import React from 'react'
 import ReactDOM from 'react-dom/client'
 import App from './App.jsx'
-import PinGate from './components/PinGate.jsx'
 import NightSharePage from './pages/NightSharePage.jsx'
 import AnalyticsPage from './pages/AnalyticsPage.jsx'
 import PlayerPage from './pages/PlayerPage.jsx'
@@ -25,9 +24,7 @@ ReactDOM.createRoot(document.getElementById('root')).render(
         <AnalyticsPage players={[]} sessions={[]} publicView />
       </div>
     ) : (
-      <PinGate>
-        <App />
-      </PinGate>
+      <App />
     )}
   </React.StrictMode>,
 )

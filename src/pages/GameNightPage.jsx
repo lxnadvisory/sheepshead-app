@@ -22,17 +22,9 @@ function useTonightsGames() {
   useEffect(() => {
     if (!supabase) return
     let live = true
-    supabase.rpc('ss_admin_state').then(({ data, error }) => {
-      if (!live || error || !data) return
-      const byMember = Object.fromEntries((data.members ?? []).map(m => [m.id, m.player_id]))
-      const now = Date.now()
-      setGames((data.games ?? [])
-        .filter(g => ['open', 'on'].includes(g.status))
-        .filter(g => { const t = new Date(g.starts_at).getTime(); return t > now - 10 * 3600e3 && t < now + 16 * 3600e3 })
-        .map(g => ({
-          id: g.id, when: g.when, venue: g.venue?.name,
-          playerIds: g.people.filter(p => p.response === 'yes').map(p => byMember[p.id]).filter(Boolean),
-        })))
+    supabase.rpc('ss_tonight').then(({ data, error }) => {
+      if (!live || error || !Array.isArray(data)) return
+      setGames(data.map(g => ({ id: g.id, when: g.when, venue: g.venue, playerIds: g.player_ids ?? [] })))
     })
     return () => { live = false }
   }, [])
@@ -52,10 +44,11 @@ function useIsWide(bp = 1080) {
 }
 
 // ── Setup View ────────────────────────────────────────────────────────────────
-function SetupView({ players, sessions = [], getDisplayName, startSession }) {
+export function SetupView({ players, sessions = [], getDisplayName, startSession, tonight: tonightOverride }) {
   const [selected,     setSelected]     = useState([])
   const [showAll,      setShowAll]      = useState(false)
-  const tonight = useTonightsGames()
+  const fetched = useTonightsGames()
+  const tonight = tonightOverride ?? fetched
 
   // Regulars first: most game nights in the last 120 days, then A-Z
   const playedCount = useMemo(() => {

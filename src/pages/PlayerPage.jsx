@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { supabase } from '../supabase'
+import { supabase, getAdminToken, setAdminToken } from '../supabase'
 import { NewGameForm, PeopleList, StatusBadge, MemberPicker, fmtWhen, calendarUrl } from '../components/schedule/shared'
 
 // A player's own page, opened from the link in their texts (/p/<token>).
@@ -21,7 +21,11 @@ export default function PlayerPage({ token }) {
   const load = useCallback(async () => {
     const { data, error } = await supabase.rpc('ss_me', { p_token: token })
     if (error || !data?.me?.id) setErr('This link isn\'t working. Ask Jake for a new one.')
-    else { setData(data); setErr(null) }
+    else {
+      setData(data); setErr(null)
+      // An organizer opening their own link unlocks the Schedule tab on this phone
+      if (data.me.is_admin && getAdminToken() !== token) setAdminToken(token)
+    }
   }, [token])
   useEffect(() => { load() }, [load])
 
@@ -47,6 +51,11 @@ export default function PlayerPage({ token }) {
         <div style={{ fontSize: 12, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em' }}>The Shed · Sheepshead</div>
         <h1 style={{ fontSize: 24, fontWeight: 800 }}>Hi {me.name}</h1>
       </div>
+      {me.is_admin && (
+        <a className="btn btn-ghost btn-sm" href="/" style={{ alignSelf: 'flex-start', border: '1px solid var(--border)' }}>
+          Open the app (Schedule tab is unlocked on this phone)
+        </a>
+      )}
       {me.sms_status !== 'opted_in' && <TextingCard me={me} call={call} busy={busy} />}
       {owe.length > 0 && (
         <div className="card" style={{ padding: 12, border: '1px solid var(--warning)' }}>

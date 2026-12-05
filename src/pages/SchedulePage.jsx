@@ -1,10 +1,11 @@
 import { useEffect, useState, useCallback } from 'react'
-import { supabase } from '../supabase'
+import { adminClient, getAdminToken } from '../supabase'
 import { NewGameForm, PeopleList, StatusBadge, MemberPicker, fmtWhen, calendarUrl, inputStyle, Field } from '../components/schedule/shared'
 
 // Organizer view: every game, who's in, people and their circles, places,
 // money owed, and the text log. All reads and writes go through ss_admin_*
-// database functions, which only work for the signed-in Shed account.
+// database functions, which only work with an organizer's personal-link token
+// (saved on this phone when they open their /p/ link).
 
 const SECTIONS = [
   { id: 'games', label: 'Games' },
@@ -15,7 +16,9 @@ const SECTIONS = [
 ]
 
 async function rpc(name, args) {
-  const { data, error } = await supabase.rpc(name, args)
+  const c = adminClient()
+  if (!c) throw new Error('Open your personal link on this phone first')
+  const { data, error } = await c.rpc(name, args)
   if (error) throw new Error(error.message)
   return data
 }
@@ -42,7 +45,7 @@ export default function SchedulePage() {
   }
   const alertBox = (m) => { setToast('⚠ ' + m); setTimeout(() => setToast(null), 5000) }
 
-  if (!supabase) return <Wrap><p>Supabase isn't configured.</p></Wrap>
+  if (!adminClient()) return <Wrap><p>Open your personal link on this phone to use the Schedule tab.</p></Wrap>
   if (err) return <Wrap><p style={{ color: 'var(--danger)' }}>Couldn't load: {err}</p><button className="btn btn-ghost" onClick={load}>Retry</button></Wrap>
   if (!state) return <Wrap><p style={{ color: 'var(--text-secondary)' }}>Loading…</p></Wrap>
 
@@ -312,10 +315,9 @@ function AssistantTester({ members, onDone }) {
     e.preventDefault()
     setBusy(true); setReply(null)
     try {
-      const { data: { session } } = await supabase.auth.getSession()
       const r = await fetch('/api/sms?preview=1', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', authorization: `Bearer ${session?.access_token ?? ''}` },
+        headers: { 'content-type': 'application/json', 'x-ss-admin': getAdminToken() ?? '' },
         body: JSON.stringify({ member_id: who, text }),
       })
       const j = await r.json().catch(() => ({}))

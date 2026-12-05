@@ -11,7 +11,6 @@ import { runAssistant } from './_lib/assistant.js'
 const SUPABASE_URL = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL
 const SUPABASE_KEY = process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY
 const SECRET = process.env.SS_SERVER_SECRET
-const SHED_EMAIL = 'shed@lxnadvisory.com'
 
 const db = () => createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false } })
 
@@ -93,9 +92,10 @@ export default async function handler(req, res) {
 
     // ── Preview from the Schedule tab ──
     if (q.preview) {
-      const jwt = (req.headers.authorization || '').replace(/^Bearer /, '')
-      const { data: { user } = {} } = await c.auth.getUser(jwt)
-      if (!user || user.email !== SHED_EMAIL) return res.status(401).json({ error: 'Sign in with the PIN first' })
+      const adminToken = String(req.headers['x-ss-admin'] || '')
+      const ac = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: false }, global: { headers: { 'x-ss-admin': adminToken } } })
+      const { data: who, error: whoErr } = await ac.rpc('ss_admin_whoami')
+      if (whoErr || !who) return res.status(401).json({ error: 'Open your personal link on this phone first' })
       const { member_id, text } = req.body ?? {}
       if (!member_id || !String(text ?? '').trim()) return res.status(400).json({ error: 'member_id and text required' })
       const out = await handleText(c, { phone: 'preview', body: String(text).slice(0, 500), memberId: member_id, preview: true })

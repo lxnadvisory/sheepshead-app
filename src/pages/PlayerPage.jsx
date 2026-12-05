@@ -223,7 +223,7 @@ function TextingCard({ me, call, busy }) {
     <div className="card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 10 }}>
       <strong>Get game invites by text?</strong>
       {!me.has_phone && <div style={{ fontSize: 13, color: 'var(--warning)' }}>We don't have your mobile number yet. Ask Jake to add it.</div>}
-      <label style={{ display: 'flex', gap: 8, fontSize: 13, alignItems: 'flex-start' }}>
+      <label style={{ display: 'flex', gap: 8, fontSize: 13, alignItems: 'flex-start', textTransform: 'none', letterSpacing: 'normal', fontWeight: 400, color: 'var(--text-primary)' }}>
         <input type="checkbox" checked={agree} onChange={e => setAgree(e.target.checked)} style={{ marginTop: 3 }} />
         <span>{CONSENT_TEXT}</span>
       </label>

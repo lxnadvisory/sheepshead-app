@@ -103,6 +103,8 @@ function PlayerRow({ player, onUpdate, onRemove }) {
         </div>
 
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+          <button className="btn btn-danger btn-sm" style={{ marginRight: 'auto' }}
+            onClick={() => window.confirm(`Remove ${firstName || 'this player'} from Players? This can't be undone.`) && onRemove(player.id)}>Remove</button>
           <button className="btn btn-ghost btn-sm" onClick={() => setEditing(false)}>Cancel</button>
           <button className="btn btn-primary btn-sm" onClick={save} disabled={!firstName.trim()}>Save</button>
         </div>
@@ -111,43 +113,38 @@ function PlayerRow({ player, onUpdate, onRemove }) {
   }
 
   const display = getFullName(player) || player.name || player.id
+  const missing = [!player.phone && 'no phone', !player.venmo && 'no Venmo'].filter(Boolean)
 
   return (
-    <div style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '12px 14px', display: 'flex', alignItems: 'center', gap: 12 }}>
-      {/* Avatar — clicking also opens file picker */}
+    <div role="button" tabIndex={0} onClick={() => setEditing(true)} onKeyDown={e => e.key === 'Enter' && setEditing(true)}
+      style={{ background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 'var(--radius)', padding: '10px 12px', display: 'flex', alignItems: 'center', gap: 12, cursor: 'pointer' }}>
       <div
         role="button"
         tabIndex={0}
-        onClick={() => fileRef.current?.click()}
-        onKeyDown={e => e.key === 'Enter' && fileRef.current?.click()}
-        title="Tap to upload photo"
+        onClick={e => { e.stopPropagation(); fileRef.current?.click() }}
+        title="Tap to change photo"
         style={{ position: 'relative', flexShrink: 0, cursor: 'pointer', borderRadius: '50%', outline: 'none' }}
       >
-        <Avatar player={player} size={42} />
-        <span style={{
+        <Avatar player={player} size={40} />
+        {!player.photo && <span style={{
           position: 'absolute', bottom: -2, right: -2,
-          width: 18, height: 18, borderRadius: '50%',
+          width: 16, height: 16, borderRadius: '50%',
           background: 'var(--primary)', border: '2px solid var(--bg-surface)',
-          color: '#fff', fontSize: 10, cursor: 'pointer',
+          color: '#fff', fontSize: 10,
           display: 'flex', alignItems: 'center', justifyContent: 'center', lineHeight: 1,
-        }}>+</span>
-        <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={handlePhotoChange} />
+        }}>+</span>}
+        <input ref={fileRef} type="file" accept="image/*" style={{ display: 'none' }} onClick={e => e.stopPropagation()} onChange={handlePhotoChange} />
       </div>
 
       <div style={{ flex: 1, minWidth: 0 }}>
         <div style={{ fontWeight: 700, fontSize: 15 }}>{display}</div>
-        <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 2, display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          {player.venmo && <span>@{player.venmo}</span>}
+        <div style={{ fontSize: 12, color: 'var(--text-secondary)', marginTop: 2, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          {player.venmo && <span>@{String(player.venmo).replace(/^@/, '')}</span>}
           {player.phone && <span>{player.phone}</span>}
-          {player.email && <span>{player.email}</span>}
-          {player.photo && <button onClick={removePhoto} style={{ background: 'none', border: 'none', color: 'var(--danger)', fontSize: 11, cursor: 'pointer', padding: 0, fontWeight: 600 }}>Remove photo</button>}
+          {missing.map(m => <span key={m} className="badge badge-warning" style={{ fontSize: 10 }}>{m}</span>)}
         </div>
       </div>
-
-      <div style={{ display: 'flex', gap: 6 }}>
-        <button className="btn btn-ghost btn-sm" onClick={() => setEditing(true)}>Edit</button>
-        <button className="btn btn-danger btn-sm" onClick={() => onRemove(player.id)}>✕</button>
-      </div>
+      <span style={{ color: 'var(--text-muted)', fontSize: 18 }}>›</span>
     </div>
   )
 }
@@ -159,6 +156,15 @@ export default function RosterPage({ players, addPlayer, updatePlayer, removePla
   const [venmo,     setVenmo]     = useState('')
   const [phone,     setPhone]     = useState('')
   const [email,     setEmail]     = useState('')
+
+  const [q, setQ] = useState('')
+  const [onlyMissing, setOnlyMissing] = useState(false)
+  const isMissing = p => !p.phone || !p.venmo
+  const missingCount = players.filter(isMissing).length
+  const shown = [...players]
+    .sort((a, b) => (getFullName(a) || a.name || '').localeCompare(getFullName(b) || b.name || ''))
+    .filter(p => !onlyMissing || isMissing(p))
+    .filter(p => !q || [getFullName(p), p.name, p.venmo, p.phone, p.email].filter(Boolean).join(' ').toLowerCase().includes(q.toLowerCase()))
 
   const handleAdd = () => {
     if (!firstName.trim()) return
@@ -172,7 +178,7 @@ export default function RosterPage({ players, addPlayer, updatePlayer, removePla
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
         <div>
           <h1 style={{ fontSize: 22, fontWeight: 800 }}>Players</h1>
-          <div style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 2 }}>{players.length} players</div>
+          <div style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 2 }}>{players.length} players · tap one to edit</div>
         </div>
         <button className="btn btn-primary" onClick={() => setShowAdd(s => !s)}>
           {showAdd ? 'Cancel' : '+ Add Player'}
@@ -195,10 +201,20 @@ export default function RosterPage({ players, addPlayer, updatePlayer, removePla
         </div>
       )}
 
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        {players.map(p => (
+      <div style={{ display: 'flex', gap: 8, marginBottom: 12, alignItems: 'center' }}>
+        <input value={q} onChange={e => setQ(e.target.value)} placeholder="Search players" style={{ flex: 1 }} />
+        <button className={`toggle-btn ${onlyMissing ? 'active' : ''}`} onClick={() => setOnlyMissing(m => !m)} style={{ whiteSpace: 'nowrap' }}>
+          Missing info ({missingCount})
+        </button>
+      </div>
+
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+        {shown.map(p => (
           <PlayerRow key={p.id} player={p} onUpdate={updatePlayer} onRemove={removePlayer} />
         ))}
+        {players.length > 0 && shown.length === 0 && (
+          <div style={{ textAlign: 'center', padding: '24px 0', color: 'var(--text-muted)' }}>No matches.</div>
+        )}
         {players.length === 0 && (
           <div style={{ textAlign: 'center', padding: '40px 0', color: 'var(--text-muted)' }}>No players yet.</div>
         )}

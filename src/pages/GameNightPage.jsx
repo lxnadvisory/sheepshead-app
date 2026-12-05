@@ -13,6 +13,31 @@ import { exportData } from '../utils/backup'
 import { nightKey } from '../lib/analytics'
 import { handParticipants, pendingDoublers, isLeaster, isPass, displayNumbers, dealtCount } from '../utils/hands'
 import { getSitOuts, nextActiveDealerIndex } from '../utils/dealer'
+import { supabase } from '../supabase'
+
+// Today's scheduled games (from the Schedule tab), so Game Night can start
+// with the people who said they're in. Empty if not signed in or none today.
+function useTonightsGames() {
+  const [games, setGames] = useState([])
+  useEffect(() => {
+    if (!supabase) return
+    let live = true
+    supabase.rpc('ss_admin_state').then(({ data, error }) => {
+      if (!live || error || !data) return
+      const byMember = Object.fromEntries((data.members ?? []).map(m => [m.id, m.player_id]))
+      const now = Date.now()
+      setGames((data.games ?? [])
+        .filter(g => ['open', 'on'].includes(g.status))
+        .filter(g => { const t = new Date(g.starts_at).getTime(); return t > now - 10 * 3600e3 && t < now + 16 * 3600e3 })
+        .map(g => ({
+          id: g.id, when: g.when, venue: g.venue?.name,
+          playerIds: g.people.filter(p => p.response === 'yes').map(p => byMember[p.id]).filter(Boolean),
+        })))
+    })
+    return () => { live = false }
+  }, [])
+  return games
+}
 
 const SEAT_LABELS = ['1st', '2nd', '3rd', '4th', '5th', '6th', '7th']
 const MAX_SEATS   = 7
@@ -27,8 +52,23 @@ function useIsWide(bp = 1080) {
 }
 
 // ── Setup View ────────────────────────────────────────────────────────────────
-function SetupView({ players, getDisplayName, startSession }) {
+function SetupView({ players, sessions = [], getDisplayName, startSession }) {
   const [selected,     setSelected]     = useState([])
+  const [showAll,      setShowAll]      = useState(false)
+  const tonight = useTonightsGames()
+
+  // Regulars first: most game nights in the last 120 days, then A-Z
+  const playedCount = useMemo(() => {
+    const cutoff = Date.now() - 120 * 86400e3
+    const c = {}
+    for (const s of sessions) if (new Date(s.date).getTime() > cutoff) for (const pid of s.players ?? []) c[pid] = (c[pid] ?? 0) + 1
+    return c
+  }, [sessions])
+  const ordered = useMemo(() => [...players].sort((a, b) =>
+    (playedCount[b.id] ?? 0) - (playedCount[a.id] ?? 0) || getDisplayName(a.id).localeCompare(getDisplayName(b.id))
+  ), [players, playedCount, getDisplayName])
+  const regulars = ordered.filter(p => playedCount[p.id])
+  const visible = showAll || regulars.length < 6 ? ordered : [...regulars, ...ordered.filter(p => !playedCount[p.id] && selected.includes(p.id))]
   const [dealerIndex,  setDealerIndex]  = useState(0)
   const [starting,     setStarting]     = useState(false)
 
@@ -52,11 +92,26 @@ function SetupView({ players, getDisplayName, startSession }) {
         <div style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 2 }}>Select 5–7 players, arrange seating, pick the first dealer.</div>
       </div>
 
+      {/* Tonight's scheduled game(s) */}
+      {tonight.map(g => (
+        <div key={g.id} className="card" style={{ marginBottom: 16, border: '1px solid var(--primary)' }}>
+          <div style={{ fontWeight: 700 }}>Scheduled: {g.when}{g.venue ? ` · ${g.venue}` : ''}</div>
+          <div style={{ fontSize: 13, color: 'var(--text-secondary)', margin: '4px 0 10px' }}>
+            In: {g.playerIds.length ? g.playerIds.map(id => getDisplayName(id)).join(', ') : 'nobody yet'}
+          </div>
+          <button className="btn btn-primary btn-sm" disabled={!g.playerIds.length}
+            onClick={() => { setSelected(g.playerIds.slice(0, MAX_SEATS)); setDealerIndex(0) }}>
+            Use these {Math.min(g.playerIds.length, MAX_SEATS)} players
+          </button>
+          {g.playerIds.length > MAX_SEATS && <div style={{ fontSize: 11, color: 'var(--warning)', marginTop: 6 }}>More than 7 are in: start a second table for the rest.</div>}
+        </div>
+      ))}
+
       {/* Player picker */}
       <div className="card" style={{ marginBottom: 16 }}>
         <label style={{ marginBottom: 10 }}>Select Players ({selected.length}/{MAX_SEATS})</label>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-          {players.map(p => {
+          {visible.map(p => {
             const active = selected.includes(p.id)
             const disabled = !active && selected.length >= MAX_SEATS
             return (
@@ -68,6 +123,11 @@ function SetupView({ players, getDisplayName, startSession }) {
             )
           })}
         </div>
+        {regulars.length >= 6 && (
+          <button className="btn btn-ghost btn-sm" style={{ marginTop: 10 }} onClick={() => setShowAll(v => !v)}>
+            {showAll ? 'Show regulars only' : `Show everyone (${players.length})`}
+          </button>
+        )}
       </div>
 
       {/* Seating order */}
@@ -862,7 +922,7 @@ export default function GameNightPage({
         ⧉ Combined Night — totals across today's tables
       </button>
 
-      <SetupView players={players} getDisplayName={getDisplayName} startSession={startSession} />
+      <SetupView players={players} sessions={sessions} getDisplayName={getDisplayName} startSession={startSession} />
       {pastSessions.length > 0 && (
         <div style={{ marginTop: 32 }}>
           <div style={{ fontSize: 13, fontWeight: 700, color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.06em', marginBottom: 10 }}>Past Sessions</div>

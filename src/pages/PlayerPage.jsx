@@ -76,7 +76,7 @@ export default function PlayerPage({ token }) {
       )}
       {tab === 'circle' && <CircleEditor members={members} circle={circle} call={call} busy={busy} />}
       {tab === 'money' && <MoneyList debts={debts} call={call} busy={busy} />}
-      {tab === 'settings' && <TextingCard me={me} call={call} busy={busy} />}
+      {tab === 'settings' && <><TextingCard me={me} call={call} busy={busy} /><PayNoteCard me={me} call={call} busy={busy} /></>}
 
       {msg && (
         <div style={{ position: 'fixed', bottom: 20, left: '50%', transform: 'translateX(-50%)', background: 'var(--bg-elevated)',
@@ -175,18 +175,38 @@ function MoneyList({ debts, call, busy }) {
         <div style={{ display: 'flex', gap: 6 }}>
           {venmoLink(d)
             ? <a className="btn btn-primary btn-sm" href={venmoLink(d)}>Pay with Venmo</a>
-            : <span style={{ fontSize: 12, color: 'var(--text-secondary)' }}>No Venmo on file for {d.other}; pay them directly.</span>}
+            : <span style={{ fontSize: 12, color: 'var(--text-secondary)', alignSelf: 'center' }}>
+                {d.other} doesn't use Venmo: {d.pay_note ? d.pay_note : 'pay cash at the next game'}.
+              </span>}
           <button className="btn btn-success btn-sm" disabled={busy} onClick={() => call('ss_debt_paid', { p_debt: d.id }, 'Marked paid')}>I paid</button>
         </div>
       )}
-      {d.direction === 'owed' && d.status === 'claimed' && (
-        <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-          <span style={{ fontSize: 12 }}>{d.other} says they paid.</span>
-          <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => call('ss_debt_dispute', { p_debt: d.id }, "Noted, we'll ask them again")}>I didn't get it</button>
+      {d.direction === 'owed' && ['open', 'claimed', 'disputed'].includes(d.status) && (
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          {d.status === 'claimed' && <span style={{ fontSize: 12 }}>{d.other} says they paid.</span>}
+          <button className="btn btn-success btn-sm" disabled={busy} onClick={() => call('ss_debt_received', { p_debt: d.id }, 'Marked received')}>Got it</button>
+          {d.status === 'claimed' && <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => call('ss_debt_dispute', { p_debt: d.id }, "Noted, we'll ask them again")}>I didn't get it</button>}
         </div>
       )}
     </div>
   ))
+}
+
+function PayNoteCard({ me, call, busy }) {
+  const [note, setNote] = useState(me.pay_note ?? '')
+  return (
+    <div className="card" style={{ padding: 14, display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <strong>How people pay you</strong>
+      <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+        {me.has_venmo
+          ? 'People who owe you get a Venmo link. If you\'d rather get paid another way, say how here.'
+          : "We don't have a Venmo for you, so people are told to pay you cash at the next game unless you say otherwise here."}
+      </div>
+      <input value={note} onChange={e => setNote(e.target.value)} maxLength={60} placeholder="e.g. cash, or Zelle 608-555-1234"
+        style={{ width: '100%', padding: '9px 12px', background: 'var(--bg-input)', color: 'var(--text-primary)', border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', fontSize: 15 }} />
+      <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => call('ss_set_pay_note', { p_note: note }, 'Saved')}>Save</button>
+    </div>
+  )
 }
 
 function TextingCard({ me, call, busy }) {

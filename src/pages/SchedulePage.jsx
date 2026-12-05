@@ -174,7 +174,7 @@ function People({ state, run, busy }) {
               <strong>{m.name}</strong> <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>{m.full !== m.name ? m.full : ''}</span>
               {m.is_admin && <span className="badge badge-primary" style={{ marginLeft: 6 }}>organizer</span>}
               <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-                {m.phone ?? 'no phone'} · circle {m.circle.length}
+                {m.phone ?? 'no phone'} · circle {m.circle.length}{m.venmo ? '' : ` · no Venmo${m.pay_note ? ` (${m.pay_note})` : ' (cash)'}`}
               </div>
             </div>
             <span className={`badge ${m.sms_status === 'opted_in' ? 'badge-success' : m.sms_status === 'opted_out' ? 'badge-danger' : 'badge-muted'}`}>
@@ -203,6 +203,7 @@ function MemberEditor({ m, state, run, busy, site }) {
   const [circle, setCircle] = useState(m.circle)
   const [name, setName] = useState(m.name)
   const [phone, setPhone] = useState(m.own_phone ?? '')
+  const [payNote, setPayNote] = useState(m.pay_note ?? '')
   const link = `${site.replace(/\/$/, '')}/p/${m.token}`
   const others = state.members.filter(x => x.id !== m.id && x.active)
   return (
@@ -215,8 +216,11 @@ function MemberEditor({ m, state, run, busy, site }) {
         <Field label="Short name (used in texts)"><input value={name} onChange={e => setName(e.target.value)} style={inputStyle()} /></Field>
         <Field label="Mobile override (Players tab wins)"><input value={phone} onChange={e => setPhone(e.target.value)} inputMode="tel" style={inputStyle()} /></Field>
       </div>
+      <Field label={m.venmo ? `Venmo ${m.venmo} (from Players). Other way to pay them (optional)` : 'No Venmo on file. How should people pay them? (blank = cash at the next game)'}>
+        <input value={payNote} onChange={e => setPayNote(e.target.value)} maxLength={60} placeholder="e.g. cash, or Zelle 608-555-1234" style={inputStyle()} />
+      </Field>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => run('ss_admin_member_update', { p_member: m.id, p_patch: { name, phone } }, 'Saved')}>Save name/phone</button>
+        <button className="btn btn-primary btn-sm" disabled={busy} onClick={() => run('ss_admin_member_update', { p_member: m.id, p_patch: { name, phone, pay_note: payNote } }, 'Saved')}>Save</button>
         <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run('ss_admin_member_update', { p_member: m.id, p_patch: { is_admin: !m.is_admin } }, 'Saved')}>
           {m.is_admin ? 'Remove organizer' : 'Make organizer'}
         </button>

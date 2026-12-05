@@ -27,6 +27,7 @@ create table if not exists public.ss_members (
   opted_in_at   timestamptz,
   is_admin      boolean not null default false,
   active        boolean not null default true,
+  pay_note      text not null default '',     -- how to pay them if not Venmo, e.g. 'cash' or 'Zelle 608-555-1234'
   created_at    timestamptz not null default now()
 );
 
@@ -473,6 +474,16 @@ begin
   return to_jsonb(d);
 end $$;
 
+create or replace function public.ss__debt_received(p_member uuid, p_debt uuid) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare d public.ss_debts;
+begin
+  update public.ss_debts set status = 'paid'
+  where id = p_debt and to_member = p_member and status in ('open', 'claimed', 'disputed') returning * into d;
+  if not found then raise exception 'Nothing open to mark'; end if;
+  return to_jsonb(d);
+end $$;
+
 create or replace function public.ss__debt_dispute(p_member uuid, p_debt uuid) returns jsonb
 language plpgsql security definer set search_path = '' as $$
 declare d public.ss_debts;
@@ -482,7 +493,7 @@ begin
   if not found then raise exception 'Nothing to dispute'; end if;
   perform public.ss_queue(d.from_member, 'pay_ask',
     public.ss_member_name(p_member) || ' says your $' || trim(to_char(d.amount, 'FM999990.00')) || ' for Shed '
-    || to_char(d.night_date, 'FMMM/FMDD') || ' hasn''t arrived. Can you check Venmo? Reply PAID once it''s sent.');
+    || to_char(d.night_date, 'FMMM/FMDD') || ' hasn''t arrived. Can you check? Reply PAID once it''s sent.');
   return to_jsonb(d);
 end $$;
 
@@ -493,7 +504,8 @@ language plpgsql stable security definer set search_path = '' as $$
 declare m public.ss_members := public.ss_member_by_token(p_token);
 begin
   return jsonb_build_object(
-    'me', jsonb_build_object('id', m.id, 'name', m.name, 'sms_status', m.sms_status, 'is_admin', m.is_admin,
+    'me', jsonb_build_object('id', m.id, 'name', m.name, 'sms_status', m.sms_status, 'is_admin', m.is_admin, 'pay_note', m.pay_note,
+                             'has_venmo', exists (select 1 from public.players p where p.id = m.player_id and coalesce(p.venmo, '') <> ''),
                              'has_phone', public.ss_member_phone(m.id) is not null),
     'games', coalesce((select jsonb_agg(public.ss_game_json(g.id, m.id) order by g.starts_at)
                        from public.ss_games g
@@ -509,7 +521,8 @@ begin
     'debts', coalesce((select jsonb_agg(jsonb_build_object('id', d.id, 'night', d.night_date, 'amount', d.amount, 'status', d.status,
                           'code', d.code, 'direction', case when d.from_member = m.id then 'owe' else 'owed' end,
                           'other', public.ss_member_name(case when d.from_member = m.id then d.to_member else d.from_member end),
-                          'venmo', case when d.from_member = m.id then (select venmo from public.players where id = d.to_player) end)
+                          'venmo', case when d.from_member = m.id then (select venmo from public.players where id = d.to_player) end,
+                          'pay_note', case when d.from_member = m.id then (select pay_note from public.ss_members where id = d.to_member) end)
                           order by d.night_date desc)
                        from public.ss_debts d where (d.from_member = m.id or d.to_member = m.id)
                          and (d.status in ('open', 'claimed', 'disputed') or d.created_at > now() - interval '14 days')), '[]')
@@ -620,7 +633,8 @@ begin
     'settings', (select jsonb_object_agg(key, value) from public.ss_settings where key <> 'server_secret'),
     'members', coalesce((select jsonb_agg(jsonb_build_object(
         'id', m.id, 'player_id', m.player_id, 'name', m.name, 'sms_status', m.sms_status, 'is_admin', m.is_admin,
-        'active', m.active, 'token', m.token, 'phone', public.ss_member_phone(m.id), 'own_phone', m.phone,
+        'active', m.active, 'token', m.token, 'phone', public.ss_member_phone(m.id), 'own_phone', m.phone, 'pay_note', m.pay_note,
+        'venmo', p.venmo,
         'full', coalesce(nullif(trim(p.first_name || ' ' || p.last_name), ''), m.name),
         'circle', (select coalesce(jsonb_agg(member_id), '[]') from public.ss_circles where owner_id = m.id)) order by m.name)
       from public.ss_members m left join public.players p on p.id = m.player_id), '[]'),
@@ -653,7 +667,8 @@ begin
     sms_status = coalesce(p_patch->>'sms_status', sms_status),
     opted_in_at = case when p_patch->>'sms_status' = 'opted_in' then now() else opted_in_at end,
     is_admin   = coalesce((p_patch->>'is_admin')::boolean, is_admin),
-    active     = coalesce((p_patch->>'active')::boolean, active)
+    active     = coalesce((p_patch->>'active')::boolean, active),
+    pay_note   = case when p_patch ? 'pay_note' then left(trim(p_patch->>'pay_note'), 60) else pay_note end
   where id = p_member;
   if p_patch ? 'circle' then
     delete from public.ss_circles where owner_id = p_member;
@@ -917,6 +932,8 @@ begin
     return jsonb_build_object('name', left(trim(p_args->>'name'), 30));
   elsif p_action = 'debt_paid' then
     return public.ss__debt_claim(m.id, (p_args->>'debt_id')::uuid);
+  elsif p_action = 'debt_received' then
+    return public.ss__debt_received(m.id, (p_args->>'debt_id')::uuid);
   elsif p_action = 'tell_organizer' then
     perform public.ss_text_admins('From ' || m.name || ': ' || left(p_args->>'message', 300));
     return jsonb_build_object('ok', true);
@@ -1064,9 +1081,10 @@ begin
     select string_agg(public.ss_member_name(d.to_member) || ' $' || trim(to_char(d.amount, 'FM999990.00')) || ': '
              || coalesce('https://venmo.com/?txn=pay&recipients=' || nullif(regexp_replace(p.venmo, '^@', ''), '')
                          || '&amount=' || trim(to_char(d.amount, 'FM999990.00')) || '&note=Shed%20' || replace(md, '/', '%2F') || '%20' || d.code,
-                         'pay them directly'), E'\n')
+                         nullif(m2.pay_note, ''), 'cash at the next game'), E'\n')
       into pay_lines
     from public.ss_debts d left join public.players p on p.id = d.to_player
+    left join public.ss_members m2 on m2.id = d.to_member
     where d.night_date = p_night and d.from_member = r.from_member;
     perform public.ss_queue(r.from_member, 'pay', 'Shed ' || md || ': you''re down $' || trim(to_char(r.total, 'FM999990.00'))
       || '. Pay:' || E'\n' || pay_lines || E'\nReply PAID once sent.');
@@ -1148,3 +1166,24 @@ language sql stable security definer set search_path = '' as $$
 $$;
 revoke execute on function public.ss_srv_mode(text) from public;
 grant execute on function public.ss_srv_mode(text) to anon, authenticated;
+
+-- backup for players without Venmo (Dec 5): payee marks a debt received; players set how they take money
+create or replace function public.ss_debt_received(p_token text, p_debt uuid) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+begin
+  return public.ss__debt_received((public.ss_member_by_token(p_token)).id, p_debt);
+end $$;
+
+create or replace function public.ss_set_pay_note(p_token text, p_note text) returns jsonb
+language plpgsql security definer set search_path = '' as $$
+declare m public.ss_members := public.ss_member_by_token(p_token);
+begin
+  update public.ss_members set pay_note = left(trim(coalesce(p_note, '')), 60) where id = m.id;
+  return jsonb_build_object('pay_note', left(trim(coalesce(p_note, '')), 60));
+end $$;
+
+revoke execute on function public.ss__debt_received(uuid, uuid) from public, anon, authenticated;
+revoke execute on function public.ss_debt_received(text, uuid) from public;
+revoke execute on function public.ss_set_pay_note(text, text) from public;
+grant execute on function public.ss_debt_received(text, uuid) to anon, authenticated;
+grant execute on function public.ss_set_pay_note(text, text) to anon, authenticated;

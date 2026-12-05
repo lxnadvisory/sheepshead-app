@@ -10,7 +10,7 @@ How the group works:
 - Anyone can start a game any day during football season (Sep-Feb). The person who starts a game is the "starter". Their circle (friends they usually play with) is asked first. The starter can reply MORE to ask more people, or CANCEL.
 - A game needs 5 to be on and seats up to 7. Extra yeses go on a waitlist and move up automatically if someone drops.
 - Places: the Shed (anyone can start a game there), Cody's (only Cody or an organizer), Matt Schaefer's (only Matt S or an organizer).
-- After a night, people who are down get one text with Venmo links. Debts are player to player. Reply PAID once sent.
+- After a night, people who are down get one text with Venmo links. Debts are player to player. Reply PAID once sent. A few players don't use Venmo: they get paid cash at the next game (or another way they list), and the person owed can confirm with mark_received.
 - Each player has a personal link (in the context) where they can RSVP, start a game, edit their circle and see pay links.
 - Times are Wisconsin time (America/Chicago).
 
@@ -47,6 +47,8 @@ const TOOLS = [
     input_schema: { type: 'object', additionalProperties: false, required: ['game_id'], properties: { game_id: { type: 'string' } } } },
   { name: 'mark_paid', description: 'Mark one of the debts the player owes as paid.',
     input_schema: { type: 'object', additionalProperties: false, required: ['debt_id'], properties: { debt_id: { type: 'string' } } } },
+  { name: 'mark_received', description: 'Mark a debt someone owes the player as received (e.g. they were paid in cash).',
+    input_schema: { type: 'object', additionalProperties: false, required: ['debt_id'], properties: { debt_id: { type: 'string' } } } },
   { name: 'set_name', description: 'Change the short name shown for the player in texts.',
     input_schema: { type: 'object', additionalProperties: false, required: ['name'], properties: { name: { type: 'string' } } } },
   { name: 'tell_organizer', description: 'Pass a message to Jake (the organizer).',
@@ -57,7 +59,7 @@ const TOOLS = [
         player: { type: 'string', description: 'Optional player name to get detailed stats for' } } } },
 ]
 
-const ACTIONS = { respond: 'respond', start_game: 'start_game', widen: 'widen', cancel: 'cancel', mark_paid: 'debt_paid', set_name: 'set_name', tell_organizer: 'tell_organizer' }
+const ACTIONS = { respond: 'respond', start_game: 'start_game', widen: 'widen', cancel: 'cancel', mark_paid: 'debt_paid', mark_received: 'debt_received', set_name: 'set_name', tell_organizer: 'tell_organizer' }
 
 function client() {
   if (process.env.ANTHROPIC_API_KEY) return { c: new Anthropic(), model: 'claude-opus-5-5', direct: true }
@@ -120,7 +122,8 @@ export async function runAssistant({ db, secret, memberId, text, preview }) {
       you_started_it: g.mine, your_answer: g.my_response, in: g.people.filter(p => p.response === 'yes').map(p => p.name),
       waitlist: g.people.filter(p => p.response === 'waitlist').map(p => p.name), maybe: g.people.filter(p => p.response === 'maybe').map(p => p.name) })),
     places_you_can_use: ctx.venues.map(v => v.name),
-    your_debts: ctx.debts.map(d => ({ id: d.id, night: d.night, amount: d.amount, status: d.status, direction: d.direction, other: d.other })),
+    your_debts: ctx.debts.map(d => ({ id: d.id, night: d.night, amount: d.amount, status: d.status, direction: d.direction, other: d.other,
+      how_to_pay: d.direction === 'owe' ? (d.venmo ? `Venmo @${String(d.venmo).replace(/^@/, '')}` : (d.pay_note || 'cash at the next game')) : undefined })),
   }
   const messages = [{ role: 'user', content: [
     { type: 'text', text: `Context (from the database, current as of now):\n${JSON.stringify(context)}` },

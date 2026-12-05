@@ -171,7 +171,7 @@ export default function RosterPage({ players, addPlayer, updatePlayer, removePla
     <div style={{ maxWidth: 560, margin: '0 auto', padding: '24px 16px' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 20 }}>
         <div>
-          <h1 style={{ fontSize: 22, fontWeight: 800 }}>Roster</h1>
+          <h1 style={{ fontSize: 22, fontWeight: 800 }}>Players</h1>
           <div style={{ color: 'var(--text-muted)', fontSize: 13, marginTop: 2 }}>{players.length} players</div>
         </div>
         <button className="btn btn-primary" onClick={() => setShowAdd(s => !s)}>
@@ -190,7 +190,7 @@ export default function RosterPage({ players, addPlayer, updatePlayer, removePla
             <div style={{ gridColumn: '1 / -1' }}><label>Email</label><input value={email} onChange={e => setEmail(e.target.value)} placeholder="optional" onKeyDown={e => e.key === 'Enter' && handleAdd()} /></div>
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <button className="btn btn-primary" onClick={handleAdd} disabled={!firstName.trim()}>Add to Roster</button>
+            <button className="btn btn-primary" onClick={handleAdd} disabled={!firstName.trim()}>Add player</button>
           </div>
         </div>
       )}

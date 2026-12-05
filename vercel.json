@@ -1,7 +1,25 @@
 {
   "rewrites": [
-    { "source": "/api/(.*)", "destination": "/api/$1" },
-    { "source": "/night/(.*)", "destination": "/index.html" },
-    { "source": "/stats", "destination": "/index.html" }
-  ]
+    {
+      "source": "/api/(.*)",
+      "destination": "/api/$1"
+    },
+    {
+      "source": "/night/(.*)",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/stats",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/p/(.*)",
+      "destination": "/index.html"
+    }
+  ],
+  "functions": {
+    "api/sms.js": {
+      "maxDuration": 60
+    }
+  }
 }

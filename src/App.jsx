@@ -3,11 +3,13 @@ import { useStore } from './store/useStore'
 import RosterPage    from './pages/RosterPage'
 import GameNightPage from './pages/GameNightPage'
 import AnalyticsPage from './pages/AnalyticsPage'
+import SchedulePage  from './pages/SchedulePage'
 import { exportData, readBackupFile, applyBackup } from './utils/backup'
 
 const TABS = [
   { id: 'game',      label: 'Game Night',  icon: '♠' },
-  { id: 'roster',    label: 'Roster',      icon: '♟' },
+  { id: 'roster',    label: 'Players',     icon: '♟' },
+  { id: 'schedule',  label: 'Schedule',    icon: '◷' },
   { id: 'analytics', label: 'Stats',       icon: '◈' },
 ]
 
@@ -265,6 +267,7 @@ export default function App() {
           updatePlayer={store.updatePlayer}
           removePlayer={store.removePlayer}
         />}
+        {tab === 'schedule'  && <SchedulePage />}
         {tab === 'analytics' && <AnalyticsPage
           players={store.players}
           sessions={store.sessions}

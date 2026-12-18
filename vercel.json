@@ -13,6 +13,10 @@
       "destination": "/index.html"
     },
     {
+      "source": "/cam",
+      "destination": "/index.html"
+    },
+    {
       "source": "/p/(.*)",
       "destination": "/index.html"
     }

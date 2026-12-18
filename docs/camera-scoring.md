@@ -1,0 +1,46 @@
+# Camera scoring (experiment)
+
+`/cam` turns a phone pointed down at the table into a scorer. **Practice mode
+only:** it keeps its own scoreboard in the phone's browser storage and never
+writes to Supabase or the real game. The rest of the app is untouched (one
+lazy-loaded route in `src/main.jsx`, one rewrite in `vercel.json`).
+
+## How it works
+| Piece | Where | Cost |
+|---|---|---|
+| Rules engine: play order, trick winner, voids, partner (called jack), bury = the 2 unseen cards, points, Shed Clean / No Tricks / Smith | `src/camera/rules.js` (tests: `tests/cameraRules.test.mjs`) | free |
+| Live video, recording to a file on the phone (MediaRecorder) | `CameraPage.jsx` | free |
+| Hand tracking (MediaPipe Hand Landmarker, on the phone) → which seat an arm came from; flags out-of-turn plays | `handTracker.js` | free |
+| Card recognition: YOLO model on the phone (ONNX Runtime Web), once trained | `cardDetector.js`, model in `public/models/` | free |
+| Hard frames only: Claude reads one photo | `api/read-cards.js` (Sonnet 5.5) | ~half a cent per call |
+| Live view for another screen (TV): Supabase Realtime broadcast, no table | `/cam?watch` | free |
+
+Who played a card mostly comes from the rules: the leader is known (dealer's
+left, then each trick's winner), so the order is fixed. Hand tracking is a
+cross-check. Card reads are re-ranked by the rules: a card already played is
+dropped, a suit the player already showed void in is pushed way down.
+
+Until the card model exists, the page uses tap entry (the grid hides played
+cards and greys out impossible ones). The picker taps who picked and which
+jack is called before the hand, and confirms the bury at the end.
+
+Not read yet: cracks, re-cracks, blitzes, doublers, last-round ×2, leasters.
+
+## Training the card model (needs Jake)
+1. Film the Shed deck on the real table with the phone in its mount: lay out
+   tricks of 1–5 cards, overlap them, rotate them, different lighting. About
+   10–15 minutes of video total, plus a few of hands reaching in.
+2. We pull ~1,500 frames, label them (32 classes, names exactly as in
+   `DECK`, e.g. `QC`, `10D`), and train a small YOLO (`yolo11n`, 640px):
+   ```
+   pip install ultralytics
+   yolo detect train data=shed-cards.yaml model=yolo11n.pt imgsz=640 epochs=150
+   yolo export model=runs/detect/train/weights/best.pt format=onnx imgsz=640 opset=17
+   ```
+3. Copy `best.onnx` to `public/models/sheepshead-cards.onnx` and the class
+   list (JSON array, in training class order) to
+   `public/models/sheepshead-cards.json`. The page picks it up automatically.
+
+## Before it touches the real game (needs Jake's OK)
+A "Send to Log Hand" step that opens the existing Log Hand form pre-filled
+(picker, partner, points, Shed Clean, Smith) for a human to confirm.

@@ -1,0 +1,515 @@
+// /cam — EXPERIMENTAL camera scoring (practice mode).
+// A phone looks down at the table, shows the live video, records it, tracks
+// hands, and reads cards (on-device model when trained, else tap entry). The
+// rules engine works out who plays next and scores the hand. Results go to a
+// practice scoreboard kept on this phone only: nothing is written to the
+// database or the real game.
+import { useEffect, useMemo, useRef, useState, useCallback } from 'react'
+import { supabase } from '../supabase.js'
+import { getSitOuts } from '../utils/dealer.js'
+import { calculateHandScores, getTierLabel, getMultiplier } from '../utils/scoring.js'
+import {
+  DECK, TRUMP_ORDER, cardLabel, isRed, newHand, playCard, undoPlay, expectedPlayer, currentTrick,
+  correctRead, impossibleReason, partnerOf, inferredBury, handResult, isHandOver, sumPoints, seenCards,
+  JACK_CALL_ORDER, effSuit,
+} from './rules.js'
+import { createHandTracker, armAngle, seatForAngle, defaultSeatAngles } from './handTracker.js'
+import { createCardDetector, frameJpeg } from './cardDetector.js'
+
+const STORE = 'shed_cam_practice_v1'
+const CENTER_R = 0.22          // a hand this close to frame centre is "reaching in"
+const STABLE_RUNS = 3          // detector must see a new card this many runs in a row
+const AUTO_SCORE = 0.6         // auto-accept a corrected read above this
+const load = () => { try { return JSON.parse(localStorage.getItem(STORE)) ?? {} } catch { return {} } }
+
+export default function CameraPage() {
+  const watch = new URLSearchParams(window.location.search).has('watch')
+  return watch ? <WatchView /> : <CameraScorer />
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+function CameraScorer() {
+  const saved = useMemo(load, [])
+  const [roster, setRoster] = useState([])
+  const [seats, setSeats] = useState(saved.seats ?? [])           // clockwise seat order (player ids or typed names)
+  const [names, setNames] = useState(saved.names ?? {})           // id → display name
+  const [dealerIdx, setDealerIdx] = useState(saved.dealerIdx ?? 0)
+  const [practice, setPractice] = useState(saved.practice ?? [])  // scored practice hands
+  const [seatAngles, setSeatAngles] = useState(saved.seatAngles ?? null)
+  const [phase, setPhase] = useState('setup')
+
+  useEffect(() => {
+    localStorage.setItem(STORE, JSON.stringify({ seats, names, dealerIdx, practice, seatAngles }))
+  }, [seats, names, dealerIdx, practice, seatAngles])
+
+  useEffect(() => {
+    if (!supabase) return
+    supabase.from('players_public').select('id, first_name, last_name').then(({ data }) => {
+      if (data) setRoster(data.map(r => ({ id: r.id, name: [r.first_name, r.last_name?.[0]].filter(Boolean).join(' ') }))
+        .sort((a, b) => a.name.localeCompare(b.name)))
+    })
+  }, [])
+
+  const nameOf = id => names[id] ?? id
+  const sitOuts = getSitOuts(seats, [], dealerIdx)
+  // Clockwise from the dealer's left, skipping anyone sitting out: the 5 dealt in
+  const order = seats.length ? seats.map((_, i) => seats[(dealerIdx + 1 + i) % seats.length]).filter(p => !sitOuts.includes(p)) : []
+
+  if (phase === 'setup') {
+    return <Setup {...{ roster, seats, setSeats, names, setNames, dealerIdx, setDealerIdx, nameOf, practice, setPractice }}
+      onStart={() => setPhase('live')} />
+  }
+  return <Live {...{ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, practice }}
+    onBack={() => setPhase('setup')}
+    onScored={hand => { setPractice(p => [...p, hand]); setDealerIdx(i => (i + 1) % seats.length) }} />
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+function Setup({ roster, seats, setSeats, names, setNames, dealerIdx, setDealerIdx, nameOf, practice, setPractice, onStart }) {
+  const [typed, setTyped] = useState('')
+  const add = (id, name) => {
+    if (seats.includes(id) || seats.length >= 7) return
+    setSeats([...seats, id]); setNames({ ...names, [id]: name })
+  }
+  const move = (i, d) => {
+    const j = i + d; if (j < 0 || j >= seats.length) return
+    const s = [...seats]; [s[i], s[j]] = [s[j], s[i]]; setSeats(s)
+  }
+  const totals = practiceTotals(practice)
+  return (
+    <div style={page}>
+      <Header />
+      <div style={card}>
+        <div style={h2}>1. Seats, clockwise round the table</div>
+        <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 8 }}>5 to 7 players. Tap 🍆 to set the dealer.</div>
+        {seats.map((id, i) => (
+          <div key={id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '4px 0' }}>
+            <span style={{ width: 22, color: 'var(--text-muted)' }}>{i + 1}</span>
+            <span style={{ flex: 1, fontWeight: 600 }}>{nameOf(id)}</span>
+            <button className="btn btn-sm btn-ghost" onClick={() => setDealerIdx(i)} style={{ opacity: i === dealerIdx ? 1 : 0.3 }}>🍆</button>
+            <button className="btn btn-sm btn-ghost" onClick={() => move(i, -1)}>↑</button>
+            <button className="btn btn-sm btn-ghost" onClick={() => move(i, 1)}>↓</button>
+            <button className="btn btn-sm btn-ghost" onClick={() => { setSeats(seats.filter(s => s !== id)); if (dealerIdx >= seats.length - 1) setDealerIdx(0) }}>✕</button>
+          </div>
+        ))}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 10 }}>
+          {roster.filter(p => !seats.includes(p.id)).map(p => (
+            <button key={p.id} className="btn btn-sm" onClick={() => add(p.id, p.name)}>{p.name}</button>
+          ))}
+        </div>
+        <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+          <input value={typed} onChange={e => setTyped(e.target.value)} placeholder="Or type a name"
+            style={{ flex: 1, padding: 8, borderRadius: 8, border: '1px solid var(--border)', background: 'var(--bg-input)', color: 'var(--text-primary)' }} />
+          <button className="btn btn-sm" onClick={() => { if (typed.trim()) { add('n:' + typed.trim(), typed.trim()); setTyped('') } }}>Add</button>
+        </div>
+      </div>
+      <button className="btn btn-primary btn-lg" disabled={seats.length < 5} onClick={onStart} style={{ width: '100%' }}>
+        {seats.length < 5 ? `Add ${5 - seats.length} more` : 'Start camera'}
+      </button>
+      {practice.length > 0 && (
+        <div style={card}>
+          <div style={h2}>Practice scoreboard ({practice.length} hands)</div>
+          {Object.entries(totals).sort((a, b) => b[1] - a[1]).map(([pid, v]) => (
+            <div key={pid} style={{ display: 'flex', justifyContent: 'space-between' }}><span>{nameOf(pid)}</span><b style={{ color: v >= 0 ? 'var(--success)' : 'var(--danger)' }}>{v > 0 ? '+' : ''}{v}</b></div>
+          ))}
+          <button className="btn btn-sm btn-ghost" style={{ marginTop: 8 }} onClick={() => { if (window.confirm('Clear the practice scoreboard?')) setPractice([]) }}>Clear practice hands</button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, practice, onBack, onScored }) {
+  const videoRef = useRef(null), canvasRef = useRef(null), streamRef = useRef(null)
+  const trackerRef = useRef(null), detectorRef = useRef(null)
+  const recorderRef = useRef(null), chunksRef = useRef([])
+  const lastArmRef = useRef(null), stableRef = useRef({})
+  const handRef = useRef(null)
+
+  const [status, setStatus] = useState({ cam: 'starting', hands: 'loading', cards: 'loading' })
+  const [hand, setHand] = useState(() => newHand({ order }))
+  const [picking, setPicking] = useState(true)          // choosing picker / called jack
+  const [suggest, setSuggest] = useState([])            // unsure reads to tap
+  const [flag, setFlag] = useState(null)                // out-of-turn warning
+  const [recording, setRecording] = useState(false)
+  const [videoUrl, setVideoUrl] = useState(null)
+  const [calib, setCalib] = useState(null)              // { i, angles } while calibrating
+  const [cloud, setCloud] = useState({ busy: false, note: '' })
+  const [bury, setBury] = useState(null)
+  handRef.current = hand
+  const calibRef = useRef(calib); calibRef.current = calib
+
+  const angles = seatAngles ?? defaultSeatAngles(seats)
+  const anglesRef = useRef(angles); anglesRef.current = angles
+  const orderRef = useRef(order); orderRef.current = order
+  const nameRef = useRef(nameOf); nameRef.current = nameOf
+
+  // New dealer after a saved hand → fresh hand with the new order (camera keeps running)
+  const orderKey = order.join()
+  useEffect(() => {
+    setHand(newHand({ order })); setPicking(true); setBury(null); setFlag(null); setSuggest([])
+  }, [orderKey, practice.length]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Live feed for other screens (Supabase broadcast: no tables, nothing stored)
+  const channelRef = useRef(null)
+  useEffect(() => {
+    if (!supabase) return
+    const ch = supabase.channel('shed-cam-live'); ch.subscribe(); channelRef.current = ch
+    return () => { supabase.removeChannel(ch) }
+  }, [])
+  useEffect(() => {
+    channelRef.current?.send({ type: 'broadcast', event: 'state', payload: {
+      names: Object.fromEntries(order.map(p => [p, nameOf(p)])), hand, next: expectedPlayer(hand), partner: partnerOf(hand), at: Date.now(),
+    } })
+  }, [hand]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Camera + models
+  useEffect(() => {
+    let stop = false, raf = 0, lastDet = 0
+    ;(async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false })
+        if (stop) { stream.getTracks().forEach(t => t.stop()); return }
+        streamRef.current = stream
+        videoRef.current.srcObject = stream
+        await videoRef.current.play()
+        setStatus(s => ({ ...s, cam: 'on' }))
+      } catch (e) { setStatus(s => ({ ...s, cam: 'error: ' + (e?.message ?? e) })); return }
+      createHandTracker().then(t => { trackerRef.current = t; setStatus(s => ({ ...s, hands: 'on' })) })
+        .catch(e => setStatus(s => ({ ...s, hands: 'off (' + (e?.message ?? 'could not load') + ')' })))
+      createCardDetector().then(d => { detectorRef.current = d; setStatus(s => ({ ...s, cards: d ? 'model on' : 'tap entry (no model yet)' })) })
+        .catch(e => setStatus(s => ({ ...s, cards: 'tap entry (' + (e?.message ?? e) + ')' })))
+
+      const loop = async ts => {
+        if (stop) return
+        const v = videoRef.current, c = canvasRef.current
+        if (v?.videoWidth && c) {
+          c.width = v.clientWidth; c.height = v.clientHeight
+          const g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height)
+          // centre zone
+          g.strokeStyle = 'rgba(255,255,255,0.25)'; g.setLineDash([6, 6]); g.beginPath()
+          g.arc(c.width / 2, c.height / 2, CENTER_R * Math.min(c.width, c.height) * 1.6, 0, Math.PI * 2); g.stroke(); g.setLineDash([])
+          const hands = trackerRef.current?.detect(v, ts) ?? []
+          for (const h of hands) {
+            const near = Math.hypot(h.center.x - 0.5, h.center.y - 0.5) < CENTER_R
+            const ang = armAngle(h), who = seatForAngle(ang, anglesRef.current)
+            if (near) lastArmRef.current = { angle: ang, who, t: performance.now() }
+            g.fillStyle = near ? '#facc15' : '#38bdf8'
+            for (const p of h.points) { g.beginPath(); g.arc(p.x * c.width, p.y * c.height, 3, 0, 7); g.fill() }
+            if (who) { g.font = 'bold 15px system-ui'; g.fillText(nameRef.current(who), h.wrist.x * c.width + 6, h.wrist.y * c.height) }
+            // calibration: first hand that reaches in belongs to the seat being asked
+            const cb = calibRef.current
+            if (near && cb && performance.now() - cb.since > 700) {
+              const ord = orderRef.current, pid = ord[cb.i], angs = { ...cb.angles, [pid]: ang }
+              if (cb.i + 1 >= ord.length) { setSeatAngles(angs); setCalib(null) }
+              else setCalib({ i: cb.i + 1, angles: angs, since: performance.now() + 1500 })
+            }
+          }
+          // card model, ~3×/s
+          const det = detectorRef.current
+          if (det && ts - lastDet > 330 && !isHandOver(handRef.current)) {
+            lastDet = ts
+            const found = await det.detect(v)
+            drawBoxes(g, found, c)
+            onDetections(found)
+          }
+        }
+        raf = requestAnimationFrame(loop)
+      }
+      raf = requestAnimationFrame(loop)
+    })()
+    return () => {
+      stop = true; cancelAnimationFrame(raf)
+      streamRef.current?.getTracks().forEach(t => t.stop())
+      trackerRef.current?.close?.()
+    }
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const commit = useCallback(card => {
+    const h = handRef.current, pid = expectedPlayer(h)
+    if (!pid) return
+    const arm = lastArmRef.current
+    const armWho = arm && performance.now() - arm.t < 2500 ? arm.who : null
+    const renege = impossibleReason(h, card, pid) === 'void'
+    setFlag(renege ? { card, expected: pid, renege: true }
+      : armWho && armWho !== pid ? { card, expected: pid, arm: armWho } : null)
+    setHand(playCard(h, card, pid)); setSuggest([]); stableRef.current = {}
+    navigator.vibrate?.(40)
+  }, [])
+
+  // Detector output → stable new cards → rules correction → auto-play or ask
+  const onDetections = found => {
+    const h = handRef.current
+    const fresh = found.filter(f => !seenCards(h).includes(f.card))
+    const st = {}
+    for (const f of fresh) st[f.card] = (stableRef.current[f.card] ?? 0) + 1
+    stableRef.current = st
+    const steady = fresh.filter(f => st[f.card] >= STABLE_RUNS).map(f => ({ card: f.card, conf: f.conf }))
+    if (!steady.length) return
+    const ranked = correctRead(h, steady)
+    if (!ranked.length) return
+    const [top, second] = ranked
+    if (top.score >= AUTO_SCORE && (!second || top.score - second.score > 0.2)) commit(top.card)
+    else setSuggest(ranked.slice(0, 3))
+  }
+
+  const askCloud = async () => {
+    const v = videoRef.current; if (!v?.videoWidth) return
+    setCloud({ busy: true, note: '' })
+    try {
+      const t = currentTrick(handRef.current)
+      const r = await fetch('/api/read-cards', { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ image: frameJpeg(v), expect: t.plays.length + 1, hint: t.plays.length ? `Already recorded this trick: ${t.plays.map(p => p.card).join(', ')}` : '' }) })
+      const j = await r.json()
+      if (!r.ok) throw new Error(j.error ?? r.status)
+      const ranked = correctRead(handRef.current, (j.cards ?? []).map(c => ({ card: c.card, conf: c.confidence })))
+      setSuggest(ranked.slice(0, 3))
+      setCloud({ busy: false, note: ranked.length ? 'Claude read it. Tap the right card.' : 'Claude saw no new card.' })
+    } catch (e) { setCloud({ busy: false, note: 'Cloud check failed: ' + (e?.message ?? e) }) }
+  }
+
+  const toggleRecord = () => {
+    if (recording) { recorderRef.current?.stop(); setRecording(false); return }
+    const type = ['video/mp4', 'video/webm;codecs=vp9', 'video/webm'].find(t => window.MediaRecorder?.isTypeSupported?.(t))
+    const rec = new MediaRecorder(streamRef.current, type ? { mimeType: type, videoBitsPerSecond: 2_500_000 } : undefined)
+    chunksRef.current = []
+    rec.ondataavailable = e => e.data.size && chunksRef.current.push(e.data)
+    rec.onstop = () => setVideoUrl({ url: URL.createObjectURL(new Blob(chunksRef.current, { type: rec.mimeType })), ext: rec.mimeType.includes('mp4') ? 'mp4' : 'webm' })
+    rec.start(1000); recorderRef.current = rec; setRecording(true)
+  }
+
+  const over = isHandOver(hand)
+  useEffect(() => { if (over && !bury) setBury(inferredBury(hand) ?? []) }, [over]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const finish = () => {
+    const r = handResult({ ...hand, bury })
+    const scores = calculateHandScores({ ...r, players: order })
+    onScored({ ...r, scores, players: order, dealer: seats[dealerIdx], at: new Date().toISOString() })
+  }
+
+  const next = expectedPlayer(hand)
+  const trick = currentTrick(hand)
+  const partner = partnerOf(hand)
+  const result = over && bury?.length === 2 && hand.picker ? handResult({ ...hand, bury }) : null
+  const preview = result ? calculateHandScores({ ...result, players: order }) : null
+
+  return (
+    <div style={{ ...page, padding: 0, gap: 0 }}>
+      <div style={{ position: 'relative', background: '#000', width: '100%', aspectRatio: '16 / 9', maxHeight: '58vh' }}>
+        <video ref={videoRef} playsInline muted style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+        <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
+        <div style={{ position: 'absolute', top: 8, left: 8, right: 8, display: 'flex', justifyContent: 'space-between', gap: 6, fontSize: 12 }}>
+          <span style={pill}>📷 {status.cam} · ✋ {status.hands} · 🃏 {status.cards}</span>
+          <span style={{ ...pill, background: recording ? '#dc2626' : pill.background }}>{recording ? '● REC' : ''}</span>
+        </div>
+        {calib && <div style={banner}>Calibrating: <b>{nameOf(order[calib.i])}</b>, reach to the middle</div>}
+        {!calib && next && !picking && <div style={banner}>Next: <b>{nameOf(next)}</b> · trick {hand.tricks.length} of 6</div>}
+      </div>
+
+      <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <button className="btn btn-sm" onClick={onBack}>← Seats</button>
+          <button className={`btn btn-sm ${recording ? 'btn-danger' : ''}`} onClick={toggleRecord} disabled={status.cam !== 'on'}>{recording ? '■ Stop recording' : '● Record'}</button>
+          {videoUrl && <a className="btn btn-sm btn-success" href={videoUrl.url} download={`shed-${new Date().toISOString().slice(0, 16).replace(':', '')}.${videoUrl.ext}`}>⬇ Save video</a>}
+          <button className="btn btn-sm" onClick={() => setCalib({ i: 0, angles: {}, since: performance.now() + 1000 })} disabled={status.hands !== 'on'}>✋ Calibrate seats{seatAngles ? ' ✓' : ''}</button>
+          <button className="btn btn-sm" onClick={askCloud} disabled={cloud.busy || over || picking}>{cloud.busy ? 'Asking…' : '☁ Ask Claude'}</button>
+        </div>
+        {cloud.note && <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{cloud.note}</div>}
+
+        {picking ? (
+          <PickerSetup order={order} nameOf={nameOf} hand={hand}
+            onDone={(picker, calledJack, isLoner) => { setHand({ ...hand, picker, calledJack, isLoner }); setPicking(false) }} />
+        ) : (
+          <>
+            <div style={card}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, color: 'var(--text-muted)' }}>
+                <span>Picker <b style={{ color: 'var(--text-primary)' }}>{nameOf(hand.picker)}</b>{hand.isLoner ? ' (alone)' : ` · calls ${cardLabel(hand.calledJack)}`}</span>
+                <span>Partner <b style={{ color: 'var(--text-primary)' }}>{partner ? nameOf(partner) : '?'}</b></span>
+              </div>
+              <div style={{ display: 'flex', gap: 6, marginTop: 8, minHeight: 56 }}>
+                {trick.plays.map(p => <CardChip key={p.card} card={p.card} sub={nameOf(p.pid)} />)}
+              </div>
+              <TrickLog hand={hand} nameOf={nameOf} />
+            </div>
+
+            {flag && (
+              <div style={{ ...card, borderColor: 'var(--warning)', fontSize: 14 }}>
+                {flag.renege
+                  ? <>⚠ {nameOf(flag.expected)} didn't follow that suit earlier, so {cardLabel(flag.card)} means a misread or a renege (F-Up). If it was a misread, tap Undo.</>
+                  : <>⚠ {cardLabel(flag.card)} was {nameOf(flag.expected)}'s turn, but the arm looked like <b>{nameOf(flag.arm)}</b>'s. If it was a misread, tap Undo.</>}
+              </div>
+            )}
+
+            {suggest.length > 0 && (
+              <div style={card}>
+                <div style={h2}>Not sure. Which card did {nameOf(next)} play?</div>
+                <div style={{ display: 'flex', gap: 8 }}>{suggest.map(s => <CardChip key={s.card} card={s.card} sub={`${Math.round(s.score * 100)}%`} onClick={() => commit(s.card)} />)}</div>
+              </div>
+            )}
+
+            {!over && <CardGrid hand={hand} onPick={commit} who={nameOf(next)} />}
+
+            <div style={{ display: 'flex', gap: 6 }}>
+              <button className="btn btn-sm" onClick={() => { setHand(undoPlay(hand)); setFlag(null); setBury(null) }} disabled={!seenCards(hand).length}>↶ Undo last card</button>
+              <button className="btn btn-sm btn-ghost" onClick={() => { setHand(newHand({ order })); setPicking(true); setBury(null); setFlag(null) }}>Restart hand</button>
+            </div>
+
+            {over && (
+              <div style={{ ...card, borderColor: 'var(--primary)' }}>
+                <div style={h2}>Hand over. {nameOf(hand.picker)}, confirm your bury:</div>
+                <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+                  {DECK.filter(c => !seenCards(hand).includes(c)).map(c => (
+                    <CardChip key={c} card={c} selected={bury?.includes(c)}
+                      onClick={() => setBury(b => b.includes(c) ? b.filter(x => x !== c) : [...b, c].slice(-2))} />
+                  ))}
+                </div>
+                {result && (
+                  <>
+                    <div style={{ fontSize: 14, marginBottom: 6 }}>
+                      Picker side <b>{result.pickerPoints}</b> ({getTierLabel(result)}){result.isLoner ? ' · alone' : ''}{result.smith ? ' · Smith' : ''} · ×{getMultiplier(result)}
+                      <span style={{ color: 'var(--text-muted)' }}> (bury {sumPoints(bury)})</span>
+                    </div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 14 }}>
+                      {order.map(p => <span key={p}>{nameOf(p)} <b style={{ color: preview[p] >= 0 ? 'var(--success)' : 'var(--danger)' }}>{preview[p] > 0 ? '+' : ''}{preview[p]}</b></span>)}
+                    </div>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '6px 0' }}>Cracks, blitzes and doublers aren't read yet; this saves to the practice scoreboard only.</div>
+                    <button className="btn btn-primary" style={{ width: '100%' }}
+                      onClick={finish}>Save to practice scoreboard &amp; next hand</button>
+                  </>
+                )}
+              </div>
+            )}
+          </>
+        )}
+        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+          Practice mode: {practice.length} {practice.length === 1 ? "hand" : "hands"} saved on this phone. Nothing goes to the real scoreboard. Live view for another screen: <a href="/cam?watch" style={{ color: 'var(--primary)' }}>/cam?watch</a>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function PickerSetup({ order, nameOf, hand, onDone }) {
+  const [picker, setPicker] = useState(hand.picker)
+  const [jack, setJack] = useState('JD')
+  const [alone, setAlone] = useState(false)
+  return (
+    <div style={card}>
+      <div style={h2}>Who picked?</div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+        {order.map(p => <button key={p} className={`btn btn-sm ${picker === p ? 'btn-primary' : ''}`} onClick={() => setPicker(p)}>{nameOf(p)}</button>)}
+      </div>
+      <div style={{ ...h2, marginTop: 10 }}>Called jack</div>
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+        {JACK_CALL_ORDER.map(j => <button key={j} className={`btn btn-sm ${jack === j && !alone ? 'btn-primary' : ''}`} onClick={() => { setJack(j); setAlone(false) }}>{cardLabel(j)}</button>)}
+        <button className={`btn btn-sm ${alone ? 'btn-danger' : ''}`} onClick={() => setAlone(!alone)}>Going alone</button>
+      </div>
+      <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '6px 0 10px' }}>The partner shows up on their own when the called jack is played.</div>
+      <button className="btn btn-primary" disabled={!picker} style={{ width: '100%' }} onClick={() => onDone(picker, jack, alone)}>
+        Start hand · {nameOf(order[0])} leads
+      </button>
+    </div>
+  )
+}
+
+function CardGrid({ hand, onPick, who }) {
+  const seen = new Set(seenCards(hand))
+  const t = currentTrick(hand)
+  const led = t.plays.length ? effSuit(t.plays[0].card) : null
+  const groups = [['Trump', TRUMP_ORDER], ...['C', 'S', 'H'].map(s => [{ C: '♣ Clubs', S: '♠ Spades', H: '♥ Hearts' }[s], ['A', '10', 'K', '9', '8', '7'].map(r => r + s)])]
+  return (
+    <div style={card}>
+      <div style={h2}>Tap the card {who} played</div>
+      {groups.map(([label, cards]) => (
+        <div key={label} style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6, alignItems: 'center' }}>
+          <span style={{ width: 62, fontSize: 11, color: 'var(--text-muted)' }}>{label}</span>
+          {cards.filter(c => !seen.has(c)).map(c => {
+            const why = impossibleReason(hand, c)
+            const off = led && effSuit(c) !== led
+            return <CardChip key={c} small card={c} dim={why || off} onClick={() => (!why || why === 'void') && onPick(c)} />
+          })}
+        </div>
+      ))}
+    </div>
+  )
+}
+
+function TrickLog({ hand, nameOf }) {
+  const done = hand.tricks.filter(t => t.winner)
+  if (!done.length) return null
+  return (
+    <div style={{ marginTop: 8, fontSize: 12, color: 'var(--text-secondary)' }}>
+      {done.map((t, i) => (
+        <div key={i}>Trick {i + 1}: {t.plays.map(p => cardLabel(p.card)).join(' ')} → <b>{nameOf(t.winner)}</b> ({sumPoints(t.plays.map(p => p.card))})</div>
+      ))}
+    </div>
+  )
+}
+
+function CardChip({ card: c, sub, onClick, dim, small, selected }) {
+  return (
+    <button onClick={onClick} disabled={!onClick} style={{
+      minWidth: small ? 40 : 52, padding: small ? '6px 4px' : '8px 6px', borderRadius: 8,
+      border: `2px solid ${selected ? 'var(--primary)' : '#d4d4d8'}`, background: '#fafafa',
+      color: isRed(c) ? '#dc2626' : '#111', fontWeight: 700, fontSize: small ? 15 : 18,
+      opacity: dim ? 0.35 : 1, cursor: onClick ? 'pointer' : 'default', lineHeight: 1.1,
+    }}>
+      {cardLabel(c)}{sub && <div style={{ fontSize: 10, fontWeight: 500, color: '#555' }}>{sub}</div>}
+    </button>
+  )
+}
+
+function drawBoxes(g, found, c) {
+  g.lineWidth = 2; g.font = 'bold 14px system-ui'
+  for (const f of found) {
+    g.strokeStyle = '#22c55e'; g.strokeRect(f.box.x * c.width, f.box.y * c.height, f.box.w * c.width, f.box.h * c.height)
+    g.fillStyle = '#22c55e'; g.fillText(`${cardLabel(f.card)} ${Math.round(f.conf * 100)}`, f.box.x * c.width, f.box.y * c.height - 3)
+  }
+}
+
+function practiceTotals(practice) {
+  const t = {}
+  for (const h of practice) for (const [p, v] of Object.entries(h.scores ?? {})) t[p] = (t[p] ?? 0) + v
+  return t
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// /cam?watch — follow the camera phone live from another screen
+function WatchView() {
+  const [s, setS] = useState(null)
+  useEffect(() => {
+    if (!supabase) return
+    const ch = supabase.channel('shed-cam-live').on('broadcast', { event: 'state' }, ({ payload }) => setS(payload)).subscribe()
+    return () => { supabase.removeChannel(ch) }
+  }, [])
+  if (!s?.hand) return <div style={page}><Header /><div style={card}>Waiting for the camera phone…</div></div>
+  const nm = p => s.names?.[p] ?? p
+  const t = s.hand.tricks[s.hand.tricks.length - 1]
+  return (
+    <div style={{ ...page, fontSize: 20 }}>
+      <Header />
+      <div style={card}>
+        <div>Picker <b>{nm(s.hand.picker) ?? '…'}</b> · Partner <b>{s.partner ? nm(s.partner) : '?'}</b></div>
+        <div style={{ display: 'flex', gap: 10, margin: '14px 0' }}>{t.plays.map(p => <CardChip key={p.card} card={p.card} sub={nm(p.pid)} />)}</div>
+        {s.next && <div>Next to play: <b>{nm(s.next)}</b> · trick {s.hand.tricks.length} of 6</div>}
+        <TrickLog hand={s.hand} nameOf={nm} />
+      </div>
+    </div>
+  )
+}
+
+function Header() {
+  return (
+    <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+      <div style={{ fontSize: 20, fontWeight: 800 }}>📷 Camera scoring</div>
+      <span style={{ fontSize: 11, padding: '2px 6px', borderRadius: 6, background: 'var(--warning-dim)', color: 'var(--warning)' }}>EXPERIMENT · practice only</span>
+    </div>
+  )
+}
+
+const page = { minHeight: '100vh', background: 'var(--bg-base)', color: 'var(--text-primary)', padding: 14, display: 'flex', flexDirection: 'column', gap: 12, maxWidth: 820, margin: '0 auto' }
+const card = { background: 'var(--bg-surface)', border: '1px solid var(--border)', borderRadius: 12, padding: 12 }
+const h2 = { fontWeight: 700, marginBottom: 6 }
+const pill = { background: 'rgba(0,0,0,0.6)', color: '#fff', padding: '3px 8px', borderRadius: 999 }
+const banner = { position: 'absolute', bottom: 8, left: '50%', transform: 'translateX(-50%)', background: 'rgba(0,0,0,0.7)', color: '#fff', padding: '6px 14px', borderRadius: 999, fontSize: 16, whiteSpace: 'nowrap' }

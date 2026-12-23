@@ -4,9 +4,10 @@ import RosterPage    from './pages/RosterPage'
 import GameNightPage from './pages/GameNightPage'
 import AnalyticsPage from './pages/AnalyticsPage'
 import SchedulePage  from './pages/SchedulePage'
+import { getAdminToken } from './supabase'
 import { exportData, readBackupFile, applyBackup } from './utils/backup'
 
-const TABS = [
+const ALL_TABS = [
   { id: 'game',      label: 'Game Night',  icon: '♠' },
   { id: 'roster',    label: 'Players',     icon: '♟' },
   { id: 'schedule',  label: 'Schedule',    icon: '◷' },
@@ -14,6 +15,9 @@ const TABS = [
 ]
 
 export default function App() {
+  // The Schedule tab only shows on phones where an organizer opened their personal link
+  const isOrganizer = Boolean(getAdminToken())
+  const TABS = ALL_TABS.filter(t => t.id !== 'schedule' || isOrganizer)
   const [tab, setTab] = useState(() => window.location.hash.startsWith('#stats') ? 'analytics' : 'game')
 
   // Stats lives at #stats (and #stats/p/<id> for a profile) so links and the
@@ -172,13 +176,13 @@ export default function App() {
                 >
                   ↓ Export Backup
                 </button>
-                <button
+                {isOrganizer && <button
                   className="btn btn-ghost btn-sm"
                   onClick={() => importRef.current?.click()}
                   style={{ justifyContent: 'flex-start', width: '100%' }}
                 >
                   ↑ Import Backup
-                </button>
+                </button>}
                 <input
                   ref={importRef}
                   type="file"
@@ -267,7 +271,7 @@ export default function App() {
           updatePlayer={store.updatePlayer}
           removePlayer={store.removePlayer}
         />}
-        {tab === 'schedule'  && <SchedulePage />}
+        {tab === 'schedule'  && isOrganizer && <SchedulePage />}
         {tab === 'analytics' && <AnalyticsPage
           players={store.players}
           sessions={store.sessions}

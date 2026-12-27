@@ -10,7 +10,7 @@ const SYM = { C: '♣', S: '♠', H: '♥', D: '♦' }
 const label = c => c.slice(0, -1) + SYM[c.slice(-1)]
 const red = c => /[HD]$/.test(c)
 
-export default function CameraCorner() {
+export default function CameraCorner({ noGame = false }) {
   const [open, setOpen] = useState(() => localStorage.getItem(OPEN_KEY) === '1')
   const [big, setBig] = useState(false)
   const [stream, setStream] = useState(null)
@@ -23,7 +23,8 @@ export default function CameraCorner() {
   useEffect(() => (open ? startViewer({ onStream: setStream, onStatus: setStatus }) : undefined), [open])
   useEffect(() => { if (vref.current) vref.current.srcObject = stream }, [stream, open])
 
-  const pos = { position: 'fixed', right: 24, bottom: 170, zIndex: 99 }
+  // With a game running, sit above the Log Hand / F-Up buttons
+  const pos = { position: 'fixed', right: 24, bottom: noGame ? 24 : 170, zIndex: 99 }
   if (!open) {
     return (
       <button className="btn btn-sm" style={{ ...pos, borderRadius: 999, boxShadow: '0 4px 16px rgba(0,0,0,0.4)' }} onClick={() => setOpen(true)}>

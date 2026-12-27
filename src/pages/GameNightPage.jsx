@@ -806,6 +806,8 @@ export default function GameNightPage({
 
   return (
     <div style={{ maxWidth: 560, margin: '0 auto', padding: '24px 16px' }}>
+      {/* EXPERIMENTAL camera window, also with no game running (for practice rounds) */}
+      <Suspense fallback={null}><CameraCorner noGame /></Suspense>
 
       {/* Post-session backup prompt */}
       {backupSession && (

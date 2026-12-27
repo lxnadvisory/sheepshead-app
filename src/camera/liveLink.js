@@ -14,9 +14,10 @@ export function startPublisher(getStream) {
   const ch = supabase.channel(RTC, { config: { broadcast: { self: false } } })
   const send = (event, payload) => ch.send({ type: 'broadcast', event, payload })
 
+  const rawFor = new Set()   // screens that asked for the plain camera (overlay came through black)
   const connect = async viewerId => {
     peers.get(viewerId)?.close()
-    const stream = getStream()
+    const stream = getStream(rawFor.has(viewerId))
     if (!stream) return
     const pc = new RTCPeerConnection(ICE)
     peers.set(viewerId, pc)
@@ -30,7 +31,7 @@ export function startPublisher(getStream) {
     send('offer', { viewerId, sdp: pc.localDescription.toJSON() })
   }
 
-  ch.on('broadcast', { event: 'hello' }, ({ payload }) => connect(payload.viewerId))
+  ch.on('broadcast', { event: 'hello' }, ({ payload }) => { if (payload.raw) rawFor.add(payload.viewerId); connect(payload.viewerId) })
     .on('broadcast', { event: 'answer' }, ({ payload }) => peers.get(payload.viewerId)?.setRemoteDescription(payload.sdp).catch(() => {}))
     .on('broadcast', { event: 'ice' }, ({ payload }) => {
       if (payload.from === 'view') peers.get(payload.viewerId)?.addIceCandidate(payload.candidate).catch(() => {})
@@ -40,7 +41,7 @@ export function startPublisher(getStream) {
   return {
     /** Re-send to everyone, e.g. after switching lens. */
     refresh() { [...peers.keys()].forEach(connect) },
-    count: () => peers.size,
+    count: () => [...peers.values()].filter(pc => pc.connectionState === 'connected').length,
     stop() { peers.forEach(pc => pc.close()); peers.clear(); supabase.removeChannel(ch) },
   }
 }
@@ -52,20 +53,21 @@ export function startPublisher(getStream) {
 export function startViewer({ onStream, onStatus }) {
   if (!supabase || !window.RTCPeerConnection) { onStatus?.('unsupported'); return () => {} }
   const viewerId = crypto.randomUUID()
-  let pc = null, retry = 0
+  let pc = null, retry = 0, raw = false, blackSince = 0, probe = 0
   const ch = supabase.channel(RTC, { config: { broadcast: { self: false } } })
   const send = (event, payload) => ch.send({ type: 'broadcast', event, payload })
-  const hello = () => { onStatus?.('waiting'); send('hello', { viewerId }) }
+  const hello = () => { if (!pc) onStatus?.('waiting'); send('hello', { viewerId, raw }) }
 
   ch.on('broadcast', { event: 'offer' }, async ({ payload }) => {
       if (payload.viewerId !== viewerId) return
       pc?.close()
       pc = new RTCPeerConnection(ICE)
       onStatus?.('connecting')
-      pc.ontrack = e => { onStream?.(e.streams[0]); onStatus?.('live') }
+      pc.ontrack = e => { onStream?.(e.streams[0]); onStatus?.('live'); watchForBlack(e.streams[0]) }
       pc.onicecandidate = e => e.candidate && send('ice', { viewerId, from: 'view', candidate: e.candidate.toJSON() })
       pc.onconnectionstatechange = () => {
-        if (['failed', 'disconnected'].includes(pc.connectionState)) { onStatus?.('lost'); onStream?.(null) }
+        if (pc.connectionState === 'failed') { onStatus?.('failed'); onStream?.(null) }
+        else if (pc.connectionState === 'disconnected') { onStatus?.('lost'); onStream?.(null) }
       }
       await pc.setRemoteDescription(payload.sdp)
       const answer = await pc.createAnswer()
@@ -78,12 +80,32 @@ export function startViewer({ onStream, onStatus }) {
     .on('broadcast', { event: 'publisher-up' }, hello)
     .subscribe(s => { if (s === 'SUBSCRIBED') hello() })
 
+  // Some phones send the drawn-on overlay as black frames: if the picture stays
+  // black, ask for the plain camera instead
+  function watchForBlack(stream) {
+    clearInterval(probe)
+    if (raw) return
+    const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.srcObject = stream; v.play().catch(() => {})
+    const c = document.createElement('canvas'); c.width = 32; c.height = 18
+    const g = c.getContext('2d', { willReadFrequently: true })
+    blackSince = 0
+    probe = setInterval(() => {
+      if (!v.videoWidth) return
+      g.drawImage(v, 0, 0, 32, 18)
+      const d = g.getImageData(0, 0, 32, 18).data
+      let sum = 0; for (let i = 0; i < d.length; i += 4) sum += d[i] + d[i + 1] + d[i + 2]
+      if (sum / (d.length / 4) > 24) { blackSince = 0; return }
+      blackSince ||= Date.now()
+      if (Date.now() - blackSince > 4000) { clearInterval(probe); raw = true; onStatus?.('retrying-plain'); pc?.close(); pc = null; send('hello', { viewerId, raw }) }
+    }, 1000)
+  }
+
   // Keep asking every few seconds until a camera answers or after it drops
   retry = setInterval(() => {
     if (!pc || ['failed', 'disconnected', 'closed'].includes(pc.connectionState)) hello()
   }, 4000)
 
-  return () => { clearInterval(retry); pc?.close(); supabase.removeChannel(ch) }
+  return () => { clearInterval(retry); clearInterval(probe); pc?.close(); supabase.removeChannel(ch) }
 }
 
 /** Trick state from the camera phone. Returns stop(). */

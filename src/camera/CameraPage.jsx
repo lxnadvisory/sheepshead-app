@@ -193,6 +193,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const handRef = useRef(null)
   const mixRef = useRef(null), mixStreamRef = useRef(null), publisherRef = useRef(null)
   const [aspect, setAspect] = useState('16 / 9')
+  const [screens, setScreens] = useState(0)           // other screens showing this camera
 
   const [status, setStatus] = useState({ cam: 'starting', hands: 'loading', cards: 'loading' })
   const [hand, setHand] = useState(() => newHand({ order }))
@@ -248,10 +249,11 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
     if (!supabase) return
     const ch = supabase.channel(STATE); ch.subscribe(); channelRef.current = ch
     // Video + overlay to the app's camera window and /cam?watch
-    const pub = startPublisher(() => mixStreamRef.current)
+    const pub = startPublisher(raw => (raw ? streamRef.current : mixStreamRef.current ?? streamRef.current))
     publisherRef.current = pub
+    const cid = setInterval(() => setScreens(pub.count?.() ?? 0), 2000)
     const id = setInterval(() => sendStateRef.current?.(), 3000)   // so screens that join late catch up
-    return () => { clearInterval(id); pub.stop(); supabase.removeChannel(ch) }
+    return () => { clearInterval(id); clearInterval(cid); pub.stop(); supabase.removeChannel(ch) }
   }, [])
   const sendState = () => channelRef.current?.send({ type: 'broadcast', event: 'state', payload: {
     names: Object.fromEntries(order.map(p => [p, nameOf(p)])), hand: { ...hand, picker: hand.picker ?? guess?.pid ?? null },
@@ -517,7 +519,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
         <video ref={videoRef} playsInline muted style={{ width: '100%', height: '100%', objectFit: 'fill' }} />
         <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
         <div style={{ position: 'absolute', top: 8, left: 8, right: 8, display: 'flex', justifyContent: 'space-between', gap: 6, fontSize: 12 }}>
-          <span style={pill}>📷 {status.cam} · ✋ {status.hands} · 🃏 {status.cards}</span>
+          <span style={pill}>📷 {status.cam} · ✋ {status.hands} · 🃏 {status.cards} · 📡 {screens ? `on ${screens} screen${screens > 1 ? 's' : ''}` : 'no screens yet'}</span>
           <span style={{ ...pill, background: recording ? '#dc2626' : pill.background }}>{recording ? '● REC' : ''}</span>
         </div>
         {calib && <div style={banner}>Calibrating: <b>{nameOf(order[calib.i])}</b>, reach to the middle</div>}

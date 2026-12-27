@@ -58,13 +58,17 @@ export default function CameraPanel({ game, onHand }) {
       {open && (
         <>
           <div style={{ background: '#000', minHeight: 60 }}>
+            {status === 'live' && stream && null}
             <video ref={vref} autoPlay playsInline muted style={{ width: '100%', maxHeight: '55vh', objectFit: 'contain', display: stream ? 'block' : 'none' }} />
             {!stream && (
               <div style={{ color: '#ccc', padding: 16, fontSize: 13 }}>
                 {status === 'unsupported' ? 'This browser can’t show live video.'
+                  : status === 'failed' ? <>Found the camera phone but the video couldn't get through. Put the phone and this screen on the <b>same Wi-Fi</b> (not cellular), then reload.</>
                   : status === 'lost' ? 'Lost the camera phone. Reconnecting…'
-                  : status === 'connecting' ? 'Connecting…'
-                  : <>Waiting for the camera phone. Open <b>/cam</b> on it (same practice link). It will pick up these players.</>}
+                  : status === 'retrying-plain' ? 'The picture came through black, so I asked the phone for its plain camera. One moment…'
+                  : status === 'connecting' ? 'Found the camera phone. Connecting the video…'
+                  : fresh ? 'The camera phone is running, waiting for its video…'
+                  : <>No camera phone yet. On your phone open <b>{window.location.host}/cam</b>, tap <b>Start camera</b> and leave the screen on. It picks up these players by itself.</>}
               </div>
             )}
           </div>

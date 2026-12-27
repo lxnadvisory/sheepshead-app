@@ -17,7 +17,9 @@ const client = isConfigured ? createClient(url, key) : null
 function readOnly(c) {
   const blocked = what => Promise.resolve({ data: null, error: { message: `Practice copy: ${what} is turned off (nothing is saved to the real app)` } })
   return {
-    from: table => ({ select: (...a) => c.from(table).select(...a),
+    // cam_hands is the camera experiment's own table (compared against the real
+    // hands, never mixed in): the one table the practice copy may write
+    from: table => table === 'cam_hands' ? c.from(table) : ({ select: (...a) => c.from(table).select(...a),
       insert: () => blocked('saving'), upsert: () => blocked('saving'), update: () => ({ eq: () => blocked('saving'), in: () => blocked('saving'), match: () => blocked('saving') }),
       delete: () => ({ eq: () => blocked('deleting'), in: () => blocked('deleting'), match: () => blocked('deleting') }) }),
     rpc: () => blocked('this'),

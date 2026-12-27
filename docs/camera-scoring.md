@@ -68,3 +68,15 @@ In the practice copy, Game Night shows the live camera under the score totals
 (`CameraPanel.jsx`), tells `/cam` who's dealt in, who deals and the doublers,
 and logs each hand the camera scores into that game through the normal
 `addHand` (same checks as + Log Hand).
+
+## Shadow mode and cam_hands (Dec 27)
+On `/cam`, "Shadow a real game" follows a real active night read-only (seat
+order, dealer, hand number, doublers; polled every 8 s) while the table logs
+it in the real app as usual. Each camera-scored hand is saved to `cam_hands`
+(the one table the practice copy may write; see
+`supabase/migrations/20261227_cam_hands.sql`) with every card, who played it
+and how it was read (tap / model / Claude), tricks, bury, picker, partner,
+points, blitzes, cracks and flags. `/cam?compare` lines it up against the real
+`hands`, hand by hand. Blitzes, cracks and re-cracks are taps on the camera
+page; a blitz is suggested when the card model sees both queens shown before
+the first lead.

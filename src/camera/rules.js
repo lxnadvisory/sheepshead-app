@@ -45,6 +45,9 @@ export function trickWinnerIndex(cards) {
 /**
  * New hand. `order` = the 5 players dealt in, clockwise, starting with the
  * player on the dealer's left (who leads the first trick).
+ * The partner is assumed to be J♦. If the picker turns out to hold it (plays it,
+ * or it's in the bury), they went alone or called up: settle that at the end
+ * with jackQuestion() + resolveJack().
  */
 export function newHand({ order, picker = null, isLoner = false, calledJack = 'JD', bury = [] }) {
   return { order, picker, isLoner, calledJack, bury, tricks: [{ leader: order[0], plays: [] }] }
@@ -77,13 +80,11 @@ export function knownVoids(h) {
  * Why a card can't be the next play, or null if it can.
  * 'seen'   — already played this hand (or in the confirmed bury)
  * 'void'   — the player showed earlier they have none of that suit
- * 'held'   — picker can't play the jack they called (they don't have it)
  */
 export function impossibleReason(h, card, pid = expectedPlayer(h)) {
   if (!DECK.includes(card)) return 'unknown'
   if (seenCards(h).includes(card) || h.bury.includes(card)) return 'seen'
   if (pid && knownVoids(h)[pid]?.has(effSuit(card))) return 'void'
-  if (pid && pid === h.picker && !h.isLoner && card === h.calledJack) return 'held'
   return null
 }
 
@@ -99,7 +100,7 @@ export function correctRead(h, candidates, pid = expectedPlayer(h)) {
     .map(c => {
       const why = impossibleReason(h, c.card, pid)
       let score = c.conf
-      if (why === 'seen' || why === 'unknown' || why === 'held') score = 0
+      if (why === 'seen' || why === 'unknown') score = 0
       if (why === 'void') score *= 0.05
       // Not following suit is legal only when void; we can't see the hand, so just shade it
       if (led && effSuit(c.card) !== led) score *= 0.6
@@ -181,4 +182,49 @@ export function handResult(h) {
 /** Lowest jack the picker doesn't hold (they tap what they hold), per house order. */
 export function jackToCall(pickerJacks = []) {
   return JACK_CALL_ORDER.find(j => !pickerJacks.includes(j)) ?? null   // null = all four: forced loner
+}
+
+/** Who played a given card this hand, or null. */
+export function playedBy(h, card) {
+  for (const t of h.tricks) for (const p of t.plays) if (p.card === card) return p.pid
+  return null
+}
+
+/**
+ * At the end of a hand where the picker held J♦ (played it, or buried it),
+ * we need to ask: alone, or called up? Returns null when there's nothing to ask.
+ * options: the jacks they could have called, each with who played it.
+ */
+export function jackQuestion(h, bury = h.bury) {
+  if (!h.picker || h.isLoner || h.calledJack !== 'JD') return null
+  const by = playedBy(h, 'JD')
+  const why = by === h.picker ? 'played' : bury.includes('JD') ? 'buried' : null
+  if (!why) return null
+  const options = JACK_CALL_ORDER.slice(1)
+    .filter(j => playedBy(h, j) !== h.picker)
+    .map(j => ({ jack: j, by: playedBy(h, j), buried: bury.includes(j) }))
+  return { why, options }
+}
+
+/** Apply the answer: 'alone' or the called-up jack ('JH', 'JS', 'JC'). */
+export function resolveJack(h, answer) {
+  return answer === 'alone' ? { ...h, isLoner: true } : { ...h, calledJack: answer }
+}
+
+/**
+ * House rule (Jake, Dec 26): J♦ in the bury = going alone. If the picker played
+ * J♦, the partner is whoever played J♥; if the picker held that too, J♠; then
+ * J♣. Picker held all four = alone. A jack in the bury was the picker's, so it
+ * counts as held. Returns 'alone' | 'JH' | 'JS' | 'JC', or null if J♦ was
+ * played by someone else (they're the partner) or not yet played.
+ */
+export function autoJack(h, bury = h.bury) {
+  const q = jackQuestion(h, bury)
+  if (!q) return null
+  if (q.why === 'buried') return 'alone'
+  for (const j of JACK_CALL_ORDER.slice(1)) {
+    const by = playedBy(h, j)
+    if (by && by !== h.picker) return j
+  }
+  return 'alone'
 }

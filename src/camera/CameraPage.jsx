@@ -11,12 +11,15 @@ import { calculateHandScores, getTierLabel, getMultiplier } from '../utils/scori
 import {
   DECK, TRUMP_ORDER, cardLabel, isRed, newHand, playCard, undoPlay, expectedPlayer, currentTrick,
   correctRead, impossibleReason, partnerOf, inferredBury, handResult, isHandOver, sumPoints, seenCards,
-  JACK_CALL_ORDER, effSuit,
+  effSuit, jackQuestion, resolveJack, playedBy, autoJack,
 } from './rules.js'
+import { createPickerWatcher } from './pickerGuess.js'
 import { createHandTracker, armAngle, seatForAngle, defaultSeatAngles } from './handTracker.js'
 import { createCardDetector, frameJpeg } from './cardDetector.js'
 
 const STORE = 'shed_cam_practice_v1'
+const LENS_KEY = 'shed_cam_lens'
+const WIDE = /ultra ?wide|0[.,]5|wide.?angle/i
 const CENTER_R = 0.22          // a hand this close to frame centre is "reaching in"
 const STABLE_RUNS = 3          // detector must see a new card this many runs in a row
 const AUTO_SCORE = 0.6         // auto-accept a corrected read above this
@@ -129,7 +132,12 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
   const [status, setStatus] = useState({ cam: 'starting', hands: 'loading', cards: 'loading' })
   const [hand, setHand] = useState(() => newHand({ order }))
-  const [picking, setPicking] = useState(true)          // choosing picker / called jack
+  const [guess, setGuess] = useState(null)              // camera's picker guess { pid, strong }
+  const [jackAnswer, setJackAnswer] = useState(null)    // 'alone' | 'JH' | 'JS' | 'JC' when the picker held J♦
+  const [lenses, setLenses] = useState([])              // back cameras the phone offers
+  const [lens, setLens] = useState(() => localStorage.getItem(LENS_KEY) || '')
+  const [zoom, setZoom] = useState(null)                // { min, max, value } when the camera supports zoom
+  const watcherRef = useRef(createPickerWatcher())
   const [suggest, setSuggest] = useState([])            // unsure reads to tap
   const [flag, setFlag] = useState(null)                // out-of-turn warning
   const [recording, setRecording] = useState(false)
@@ -144,12 +152,25 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const anglesRef = useRef(angles); anglesRef.current = angles
   const orderRef = useRef(order); orderRef.current = order
   const nameRef = useRef(nameOf); nameRef.current = nameOf
+  const dealer = seats[dealerIdx]
+  const dealerRef = useRef(dealer); dealerRef.current = dealer
 
   // New dealer after a saved hand → fresh hand with the new order (camera keeps running)
   const orderKey = order.join()
   useEffect(() => {
-    setHand(newHand({ order })); setPicking(true); setBury(null); setFlag(null); setSuggest([])
+    setHand(newHand({ order })); setBury(null); setFlag(null); setSuggest([]); setGuess(null); setJackAnswer(null)
+    watcherRef.current.reset()
   }, [orderKey, practice.length]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Refresh the picker guess until the first card is played
+  useEffect(() => {
+    const id = setInterval(() => {
+      if (seenCards(handRef.current).length) return
+      const g = watcherRef.current.guess({ order: orderRef.current, dealer: dealerRef.current })
+      setGuess(prev => (prev?.pid === g?.pid && prev?.strong === g?.strong ? prev : g))
+    }, 500)
+    return () => clearInterval(id)
+  }, [])
 
   // Live feed for other screens (Supabase broadcast: no tables, nothing stored)
   const channelRef = useRef(null)
@@ -169,12 +190,13 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
     let stop = false, raf = 0, lastDet = 0
     ;(async () => {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false })
-        if (stop) { stream.getTracks().forEach(t => t.stop()); return }
-        streamRef.current = stream
-        videoRef.current.srcObject = stream
-        await videoRef.current.play()
-        setStatus(s => ({ ...s, cam: 'on' }))
+        await openCamera(lens)
+        if (stop) { streamRef.current?.getTracks().forEach(t => t.stop()); return }
+        // Labels show only after permission. Prefer the ultra-wide (0.5x) lens the first time.
+        const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && !/front|user|facetime/i.test(d.label))
+        setLenses(cams)
+        const wide = cams.find(d => WIDE.test(d.label))
+        if (!lens && wide && wide.deviceId !== currentDeviceId()) await openCamera(wide.deviceId)
       } catch (e) { setStatus(s => ({ ...s, cam: 'error: ' + (e?.message ?? e) })); return }
       createHandTracker().then(t => { trackerRef.current = t; setStatus(s => ({ ...s, hands: 'on' })) })
         .catch(e => setStatus(s => ({ ...s, hands: 'off (' + (e?.message ?? 'could not load') + ')' })))
@@ -195,6 +217,8 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
             const near = Math.hypot(h.center.x - 0.5, h.center.y - 0.5) < CENTER_R
             const ang = armAngle(h), who = seatForAngle(ang, anglesRef.current)
             if (near) lastArmRef.current = { angle: ang, who, t: performance.now() }
+            // Before the first card: reaches into the middle hint at who took the blind
+            if (near && who && !seenCards(handRef.current).length) watcherRef.current.reach(who, performance.now())
             g.fillStyle = near ? '#facc15' : '#38bdf8'
             for (const p of h.points) { g.beginPath(); g.arc(p.x * c.width, p.y * c.height, 3, 0, 7); g.fill() }
             if (who) { g.font = 'bold 15px system-ui'; g.fillText(nameRef.current(who), h.wrist.x * c.width + 6, h.wrist.y * c.height) }
@@ -210,8 +234,15 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
           const det = detectorRef.current
           if (det && ts - lastDet > 330 && !isHandOver(handRef.current)) {
             lastDet = ts
-            const found = await det.detect(v)
-            drawBoxes(g, found, c)
+            const all = await det.detect(v)
+            const found = all.filter(f => f.card !== 'BACK')
+            drawBoxes(g, all, c)
+            if (!seenCards(handRef.current).length) {
+              // face-down cards (blind / bury) in the middle, and whose arm is there
+              const backs = all.filter(f => f.card === 'BACK' && Math.hypot(f.box.x + f.box.w / 2 - 0.5, f.box.y + f.box.h / 2 - 0.5) < CENTER_R * 1.5).length
+              const arm = lastArmRef.current
+              watcherRef.current.backs(backs, arm && performance.now() - arm.t < 800 ? arm.who : null)
+            }
             onDetections(found)
           }
         }
@@ -225,6 +256,38 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
       trackerRef.current?.close?.()
     }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  const currentDeviceId = () => streamRef.current?.getVideoTracks()[0]?.getSettings?.().deviceId ?? ''
+
+  // Start (or switch) the back camera. deviceId '' = the phone's default back camera.
+  async function openCamera(deviceId) {
+    streamRef.current?.getTracks().forEach(t => t.stop())
+    const video = deviceId
+      ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+      : { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }
+    const stream = await navigator.mediaDevices.getUserMedia({ video, audio: false })
+    streamRef.current = stream
+    videoRef.current.srcObject = stream
+    await videoRef.current.play()
+    const track = stream.getVideoTracks()[0]
+    const cap = track.getCapabilities?.().zoom
+    // Some phones expose 0.5x as zoom below 1 on one combined back camera
+    if (cap && cap.min < 1) { await track.applyConstraints({ advanced: [{ zoom: cap.min }] }).catch(() => {}) }
+    setZoom(cap && cap.max > cap.min ? { min: cap.min, max: cap.max, value: cap.min < 1 ? cap.min : (track.getSettings().zoom ?? 1) } : null)
+    setLens(track.getSettings?.().deviceId ?? deviceId)
+    setStatus(s => ({ ...s, cam: 'on' }))
+  }
+
+  const pickLens = async id => {
+    if (recording) return
+    localStorage.setItem(LENS_KEY, id)
+    try { await openCamera(id) } catch (e) { setStatus(s => ({ ...s, cam: 'error: ' + (e?.message ?? e) })) }
+  }
+  const setZoomLevel = async z => {
+    const track = streamRef.current?.getVideoTracks()[0]
+    await track?.applyConstraints({ advanced: [{ zoom: z }] }).catch(() => {})
+    setZoom(v => v && { ...v, value: z })
+  }
 
   const commit = useCallback(card => {
     const h = handRef.current, pid = expectedPlayer(h)
@@ -282,16 +345,22 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const over = isHandOver(hand)
   useEffect(() => { if (over && !bury) setBury(inferredBury(hand) ?? []) }, [over]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const picker = hand.picker ?? guess?.pid ?? null
+  const withPicker = { ...hand, picker }
+  const jq = over && bury?.length === 2 ? jackQuestion(withPicker, bury) : null
+  const jackPick = jq ? (jackAnswer ?? autoJack(withPicker, bury)) : null   // house rule, one tap to change
+  const settled = jq ? resolveJack(withPicker, jackPick) : withPicker
+
   const finish = () => {
-    const r = handResult({ ...hand, bury })
+    const r = handResult({ ...settled, bury })
     const scores = calculateHandScores({ ...r, players: order })
     onScored({ ...r, scores, players: order, dealer: seats[dealerIdx], at: new Date().toISOString() })
   }
 
   const next = expectedPlayer(hand)
   const trick = currentTrick(hand)
-  const partner = partnerOf(hand)
-  const result = over && bury?.length === 2 && hand.picker ? handResult({ ...hand, bury }) : null
+  const partner = partnerOf(settled ?? withPicker)
+  const result = over && bury?.length === 2 && picker && settled ? handResult({ ...settled, bury }) : null
   const preview = result ? calculateHandScores({ ...result, players: order }) : null
 
   return (
@@ -304,7 +373,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
           <span style={{ ...pill, background: recording ? '#dc2626' : pill.background }}>{recording ? '● REC' : ''}</span>
         </div>
         {calib && <div style={banner}>Calibrating: <b>{nameOf(order[calib.i])}</b>, reach to the middle</div>}
-        {!calib && next && !picking && <div style={banner}>Next: <b>{nameOf(next)}</b> · trick {hand.tricks.length} of 6</div>}
+        {!calib && next && <div style={banner}>Next: <b>{nameOf(next)}</b> · trick {hand.tricks.length} of 6</div>}
       </div>
 
       <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -313,19 +382,36 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
           <button className={`btn btn-sm ${recording ? 'btn-danger' : ''}`} onClick={toggleRecord} disabled={status.cam !== 'on'}>{recording ? '■ Stop recording' : '● Record'}</button>
           {videoUrl && <a className="btn btn-sm btn-success" href={videoUrl.url} download={`shed-${new Date().toISOString().slice(0, 16).replace(':', '')}.${videoUrl.ext}`}>⬇ Save video</a>}
           <button className="btn btn-sm" onClick={() => setCalib({ i: 0, angles: {}, since: performance.now() + 1000 })} disabled={status.hands !== 'on'}>✋ Calibrate seats{seatAngles ? ' ✓' : ''}</button>
-          <button className="btn btn-sm" onClick={askCloud} disabled={cloud.busy || over || picking}>{cloud.busy ? 'Asking…' : '☁ Ask Claude'}</button>
+          <button className="btn btn-sm" onClick={askCloud} disabled={cloud.busy || over}>{cloud.busy ? 'Asking…' : '☁ Ask Claude'}</button>
         </div>
         {cloud.note && <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{cloud.note}</div>}
 
-        {picking ? (
-          <PickerSetup order={order} nameOf={nameOf} hand={hand}
-            onDone={(picker, calledJack, isLoner) => { setHand({ ...hand, picker, calledJack, isLoner }); setPicking(false) }} />
-        ) : (
-          <>
+        {lenses.length > 1 || zoom ? (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
+            <span style={{ color: 'var(--text-muted)' }}>Lens</span>
+            {lenses.length > 1 && lenses.map((d, i) => (
+              <button key={d.deviceId} className={`btn btn-sm ${d.deviceId === lens ? 'btn-primary' : ''}`} disabled={recording}
+                onClick={() => pickLens(d.deviceId)}>{lensName(d, i)}</button>
+            ))}
+            {zoom && [0.5, 1, 2].filter(z => z >= zoom.min && z <= zoom.max).map(z => (
+              <button key={z} className={`btn btn-sm ${Math.abs(zoom.value - z) < 0.05 ? 'btn-primary' : ''}`} onClick={() => setZoomLevel(z)}>{z}x</button>
+            ))}
+          </div>
+        ) : null}
+
+        <>
             <div style={card}>
-              <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 13, color: 'var(--text-muted)' }}>
-                <span>Picker <b style={{ color: 'var(--text-primary)' }}>{nameOf(hand.picker)}</b>{hand.isLoner ? ' (alone)' : ` · calls ${cardLabel(hand.calledJack)}`}</span>
-                <span>Partner <b style={{ color: 'var(--text-primary)' }}>{partner ? nameOf(partner) : '?'}</b></span>
+              <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 6 }}>
+                Picker{!hand.picker && guess ? <> · camera thinks <b style={{ color: 'var(--text-primary)' }}>{nameOf(guess.pid)}</b>{guess.strong ? '' : '?'} (tap to fix)</> : !hand.picker ? ' · tap who picked (any time before the end)' : ''}
+              </div>
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
+                {order.map(p => (
+                  <button key={p} className={`btn btn-sm ${hand.picker === p ? 'btn-primary' : !hand.picker && guess?.pid === p ? 'btn-success' : ''}`}
+                    onClick={() => setHand(h => ({ ...h, picker: h.picker === p ? null : p }))}>{nameOf(p)}</button>
+                ))}
+              </div>
+              <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
+                Partner <b style={{ color: 'var(--text-primary)' }}>{partner ? nameOf(partner) : playedBy(hand, 'JD') && playedBy(hand, 'JD') === picker ? 'picker has J♦: next jack down decides' : 'whoever plays J♦'}</b>
               </div>
               <div style={{ display: 'flex', gap: 6, marginTop: 8, minHeight: 56 }}>
                 {trick.plays.map(p => <CardChip key={p.card} card={p.card} sub={nameOf(p.pid)} />)}
@@ -352,18 +438,32 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
             <div style={{ display: 'flex', gap: 6 }}>
               <button className="btn btn-sm" onClick={() => { setHand(undoPlay(hand)); setFlag(null); setBury(null) }} disabled={!seenCards(hand).length}>↶ Undo last card</button>
-              <button className="btn btn-sm btn-ghost" onClick={() => { setHand(newHand({ order })); setPicking(true); setBury(null); setFlag(null) }}>Restart hand</button>
+              <button className="btn btn-sm btn-ghost" onClick={() => { setHand(newHand({ order })); setBury(null); setFlag(null); setGuess(null); setJackAnswer(null); watcherRef.current.reset() }}>Restart hand</button>
             </div>
 
             {over && (
               <div style={{ ...card, borderColor: 'var(--primary)' }}>
-                <div style={h2}>Hand over. {nameOf(hand.picker)}, confirm your bury:</div>
+                {!picker && <div style={{ ...h2, color: 'var(--warning)' }}>Tap who picked (above) to score this hand.</div>}
+                <div style={h2}>Hand over. {picker ? nameOf(picker) + ', confirm' : 'Confirm'} the bury:</div>
                 <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
                   {DECK.filter(c => !seenCards(hand).includes(c)).map(c => (
                     <CardChip key={c} card={c} selected={bury?.includes(c)}
                       onClick={() => setBury(b => b.includes(c) ? b.filter(x => x !== c) : [...b, c].slice(-2))} />
                   ))}
                 </div>
+                {jq && (
+                  <div style={{ marginBottom: 10 }}>
+                    <div style={h2}>{nameOf(picker)} {jq.why === 'played' ? 'played' : 'buried'} J♦, so {jackPick === 'alone' ? <>they went <b>alone</b></> : <>the partner is <b>{nameOf(playedBy(hand, jackPick))}</b> ({cardLabel(jackPick)})</>}. Tap to fix:</div>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      <button className={`btn btn-sm ${jackPick === 'alone' ? 'btn-danger' : ''}`} onClick={() => setJackAnswer('alone')}>Alone</button>
+                      {jq.options.map(o => (
+                        <button key={o.jack} className={`btn btn-sm ${jackPick === o.jack ? 'btn-primary' : ''}`} onClick={() => setJackAnswer(o.jack)}>
+                          Called {cardLabel(o.jack)} · {o.by ? nameOf(o.by) : o.buried ? 'buried (alone)' : '?'}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 {result && (
                   <>
                     <div style={{ fontSize: 14, marginBottom: 6 }}>
@@ -380,35 +480,11 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
                 )}
               </div>
             )}
-          </>
-        )}
+        </>
         <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
           Practice mode: {practice.length} {practice.length === 1 ? "hand" : "hands"} saved on this phone. Nothing goes to the real scoreboard. Live view for another screen: <a href="/cam?watch" style={{ color: 'var(--primary)' }}>/cam?watch</a>
         </div>
       </div>
-    </div>
-  )
-}
-
-function PickerSetup({ order, nameOf, hand, onDone }) {
-  const [picker, setPicker] = useState(hand.picker)
-  const [jack, setJack] = useState('JD')
-  const [alone, setAlone] = useState(false)
-  return (
-    <div style={card}>
-      <div style={h2}>Who picked?</div>
-      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-        {order.map(p => <button key={p} className={`btn btn-sm ${picker === p ? 'btn-primary' : ''}`} onClick={() => setPicker(p)}>{nameOf(p)}</button>)}
-      </div>
-      <div style={{ ...h2, marginTop: 10 }}>Called jack</div>
-      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-        {JACK_CALL_ORDER.map(j => <button key={j} className={`btn btn-sm ${jack === j && !alone ? 'btn-primary' : ''}`} onClick={() => { setJack(j); setAlone(false) }}>{cardLabel(j)}</button>)}
-        <button className={`btn btn-sm ${alone ? 'btn-danger' : ''}`} onClick={() => setAlone(!alone)}>Going alone</button>
-      </div>
-      <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '6px 0 10px' }}>The partner shows up on their own when the called jack is played.</div>
-      <button className="btn btn-primary" disabled={!picker} style={{ width: '100%' }} onClick={() => onDone(picker, jack, alone)}>
-        Start hand · {nameOf(order[0])} leads
-      </button>
     </div>
   )
 }
@@ -458,6 +534,13 @@ function CardChip({ card: c, sub, onClick, dim, small, selected }) {
       {cardLabel(c)}{sub && <div style={{ fontSize: 10, fontWeight: 500, color: '#555' }}>{sub}</div>}
     </button>
   )
+}
+
+function lensName(d, i) {
+  if (WIDE.test(d.label)) return '0.5x wide'
+  if (/tele/i.test(d.label)) return 'Zoom'
+  if (/dual|triple/i.test(d.label)) return 'Auto'
+  return d.label ? d.label.replace(/^Back /i, '').replace(/ Camera$/i, '').slice(0, 14) : `Camera ${i + 1}`
 }
 
 function drawBoxes(g, found, c) {

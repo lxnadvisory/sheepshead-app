@@ -21,8 +21,20 @@ cross-check. Card reads are re-ranked by the rules: a card already played is
 dropped, a suit the player already showed void in is pushed way down.
 
 Until the card model exists, the page uses tap entry (the grid hides played
-cards and greys out impossible ones). The picker taps who picked and which
-jack is called before the hand, and confirms the bury at the end.
+cards and greys out impossible ones).
+
+**Picker:** guessed from the camera before the first card (whose arm reaches in
+for the blind; with the card model, face-down cards leaving the middle and the
+bury going down). Shown as a suggestion with a one-tap fix (`pickerGuess.js`).
+
+**Partner (house rule, Jake Dec 26):** always J♦. Someone else plays J♦ → they're
+the partner. J♦ in the bury → going alone. Picker played J♦ → partner is whoever
+played J♥; if the picker held that too, J♠; then J♣; picker held all four →
+alone. A jack in the bury counts as the picker's. One-tap fix at the end of the
+hand (`autoJack` in `rules.js`).
+
+**Lens:** prefers the phone's ultra-wide (0.5x) back camera when the browser
+lists it, or zoom below 1 when the camera supports it; a Lens row switches.
 
 Not read yet: cracks, re-cracks, blitzes, doublers, last-round ×2, leasters.
 
@@ -31,7 +43,7 @@ Not read yet: cracks, re-cracks, blitzes, doublers, last-round ×2, leasters.
    tricks of 1–5 cards, overlap them, rotate them, different lighting. About
    10–15 minutes of video total, plus a few of hands reaching in.
 2. We pull ~1,500 frames, label them (32 classes, names exactly as in
-   `DECK`, e.g. `QC`, `10D`), and train a small YOLO (`yolo11n`, 640px):
+   `DECK`, e.g. `QC`, `10D`, plus `BACK` for face-down cards so the blind and bury can be spotted), and train a small YOLO (`yolo11n`, 640px):
    ```
    pip install ultralytics
    yolo detect train data=shed-cards.yaml model=yolo11n.pt imgsz=640 epochs=150

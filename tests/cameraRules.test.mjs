@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import {
   DECK, trickWinnerIndex, newHand, playCard, expectedPlayer, correctRead, impossibleReason,
-  partnerOf, inferredBury, handResult, isHandOver, jackToCall, sumPoints, undoPlay,
+  partnerOf, inferredBury, jackQuestion, resolveJack, autoJack, handResult, isHandOver, jackToCall, sumPoints, undoPlay,
 } from '../src/camera/rules.js'
 import { calculateHandScores, verifyConservation } from '../src/utils/scoring.js'
 
@@ -88,6 +88,44 @@ test('partner hand: picker side points incl. bury, smith when picker took none',
   assert.ok(verifyConservation(s))
 })
 
+test('picker holds J♦: ask alone vs called up, partner follows the called jack', () => {
+  let h = newHand({ order, picker: 'b' })
+  const tricks = [
+    ['QC', 'JD', 'JH', '8D', '9D'],      // b (picker) plays J♦, c plays J♥
+    ['AC', '10C', 'KC', '9C', '8C'],
+    ['AS', '10S', 'KS', '9S', '8S'],
+    ['AH', '10H', 'KH', '9H', '8H'],
+    ['QS', 'QH', 'QD', 'JC', 'JS'],
+    ['7D', 'AD', '10D', 'KD', '7C'],
+  ]
+  for (const t of tricks) for (const c of t) h = playCard(h, c)
+  const q = jackQuestion(h, inferredBury(h))
+  assert.equal(q.why, 'played')
+  assert.deepEqual(q.options.map(o => o.jack), ['JH', 'JS', 'JC'])
+  assert.equal(q.options[0].by, 'c')
+  assert.equal(autoJack(h, inferredBury(h)), 'JH')
+  const up = handResult({ ...resolveJack(h, 'JH'), bury: inferredBury(h) })
+  assert.equal(up.partner, 'c'); assert.equal(up.isLoner, false)
+  const alone = handResult({ ...resolveJack(h, 'alone'), bury: inferredBury(h) })
+  assert.equal(alone.isLoner, true); assert.equal(alone.partner, null)
+  // someone else plays J♦ → nothing to ask
+  let g = newHand({ order, picker: 'a' }); g = playCard(g, 'QC'); g = playCard(g, 'JD')
+  assert.equal(jackQuestion(g, []), null)
+  assert.equal(partnerOf(g), 'b')
+})
+
+test('auto call-up: next jack the picker did not play; J♦ buried = alone', () => {
+  const play = (picker, tricks) => { let h = newHand({ order, picker }); for (const t of tricks) for (const c of t) h = playCard(h, c); return h }
+  // picker a plays J♦ and J♥ (leads them), c plays J♠ → c is partner
+  const h = play('a', [['JD','7C','KC','8C','9C'],['JH','AC','10C','7S','8S'],['QS','9S','JS','AS','10S'],['QH','KH','9H','8H','7H'],['QD','JC','KS','10H','AD'],['10D','KD','9D','8D','7D']])
+  assert.equal(autoJack(h, inferredBury(h)), 'JS')
+  assert.equal(handResult({ ...resolveJack(h, 'JS'), bury: inferredBury(h) }).partner, 'c')
+  // J♦ never played (buried) → alone
+  const g = play('a', [['JH','7C','KC','8C','9C'],['QC','AC','10C','7S','8S'],['QS','9S','JS','AS','10S'],['QH','KH','9H','8H','7H'],['QD','JC','KS','10H','AD'],['10D','KD','9D','8D','7D']])
+  assert.ok(inferredBury(g).includes('JD'))
+  assert.equal(autoJack(g, inferredBury(g)), 'alone')
+})
+
 test('jack to call', () => {
   assert.equal(jackToCall([]), 'JD')
   assert.equal(jackToCall(['JD']), 'JH')
@@ -95,3 +133,15 @@ test('jack to call', () => {
 })
 
 console.log(`\n${n} camera rules tests passed`)
+
+import { createPickerWatcher } from '../src/camera/pickerGuess.js'
+{
+  const w = createPickerWatcher()
+  w.reach('e', 0); w.reach('c', 2000); w.reach('c', 2500); w.reach('c', 5000); w.reach('a', 8000)
+  assert.deepEqual(w.guess({ order, dealer: 'e' }), { pid: 'c', strong: false })
+  w.reset()
+  w.backs(2, null); w.backs(2, 'd'); w.backs(0, 'd'); w.backs(2, 'd'); w.reach('b', 100)
+  assert.deepEqual(w.guess({ order, dealer: 'e' }), { pid: 'd', strong: true })
+  w.reset(); assert.equal(w.guess({ order, dealer: 'e' }), null)
+  console.log('ok - picker guess from reaches and the blind')
+}

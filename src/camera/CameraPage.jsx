@@ -15,7 +15,8 @@ import {
 } from './rules.js'
 import { createPickerWatcher } from './pickerGuess.js'
 import { createHandTracker, armAngle, seatForAngle, defaultSeatAngles } from './handTracker.js'
-import { createCardDetector, frameJpeg } from './cardDetector.js'
+import { createCardDetector } from './cardDetector.js'
+import { createMotionWatch, SETTLE_MS, cropJpeg, loadCost, addCost, saveCost, putExample, patchExamples, countExamples, exportExamples } from './autoRead.js'
 import { startPublisher, startViewer, watchState, STATE, watchGame, sendHand } from './liveLink.js'
 import { activeRealNights, realGameLink, saveCamHand } from './shadow.js'
 import ComparePage from './ComparePage.jsx'
@@ -26,6 +27,8 @@ const WIDE = /ultra ?wide|0[.,]5|wide.?angle/i
 const CENTER_R = 0.22          // a hand this close to frame centre is "reaching in"
 const STABLE_RUNS = 3          // detector must see a new card this many runs in a row
 const AUTO_SCORE = 0.6         // auto-accept a corrected read above this
+const CLAUDE_SURE = 0.8        // auto-play a Claude read at or above this confidence
+const MAX_READS = 70           // automatic Claude reads per hand, at most
 const load = () => { try { return JSON.parse(localStorage.getItem(STORE)) ?? {} } catch { return {} } }
 
 export default function CameraPage() {
@@ -214,6 +217,16 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const [resetN, setResetN] = useState(0)
   const [extras, setExtras] = useState({ blitzes: {}, crackers: [], recrackers: [] })
   const [blitzHint, setBlitzHint] = useState(null)      // { pid, color } when the model sees two queens shown
+  // Claude reads each card as it lands; every photo is kept as a training example
+  const [auto, setAuto] = useState(() => localStorage.getItem('shed_cam_auto') !== '0')
+  const [tier, setTier] = useState(() => localStorage.getItem('shed_cam_tier') || 'sonnet')
+  const [cost, setCost] = useState(loadCost)
+  const [exCount, setExCount] = useState(0)
+  const autoRef = useRef(auto); autoRef.current = auto
+  const tierRef = useRef(tier); tierRef.current = tier
+  const motionRef = useRef(null), cloudBusyRef = useRef(false), lastReadRef = useRef(0), readsRef = useRef(0)
+  const pendingExRef = useRef(null), handExRef = useRef([]), readCardsRef = useRef(null)
+  useEffect(() => { countExamples().then(n => setExCount(n || 0)) }, [])
   const metaRef = useRef({}), flagsRef = useRef([]), startedRef = useRef(null), recStartRef = useRef(null)
   handRef.current = hand
   const calibRef = useRef(calib); calibRef.current = calib
@@ -230,6 +243,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   useEffect(() => {
     setHand(newHand({ order })); setBury(null); setFlag(null); setSuggest([]); setGuess(null); setJackAnswer(null)
     setExtras({ blitzes: {}, crackers: [], recrackers: [] }); setBlitzHint(null); metaRef.current = {}; flagsRef.current = []; startedRef.current = new Date()
+    readsRef.current = 0; handExRef.current = []; pendingExRef.current = null
     watcherRef.current.reset()
   }, [orderKey, practice.length, resetN]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -274,7 +288,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
   // Camera + models
   useEffect(() => {
-    let stop = false, raf = 0, lastDet = 0
+    let stop = false, raf = 0, lastDet = 0, lastMotion = 0
     ;(async () => {
       try {
         await openCamera(lens)
@@ -316,6 +330,15 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
               if (cb.i + 1 >= ord.length) { setSeatAngles(angs); setCalib(null) }
               else setCalib({ i: cb.i + 1, angles: angs, since: performance.now() + 1500 })
             }
+          }
+          // Movement in the middle, then stillness with no arm reaching in → a card landed: Claude reads it
+          if (ts - lastMotion > 125) {
+            lastMotion = ts
+            const mw = motionRef.current ?? (motionRef.current = createMotionWatch())
+            const m = mw.step(v, performance.now()), now = performance.now()
+            const arm = lastArmRef.current, armAway = !arm || now - arm.t > SETTLE_MS
+            if (autoRef.current && !detectorRef.current && m.pending && !m.moving && now - m.lastMove > SETTLE_MS && armAway
+              && now - lastReadRef.current > 1200 && !cloudBusyRef.current) readCardsRef.current?.('auto')
           }
           // card model, ~3×/s
           const det = detectorRef.current
@@ -392,7 +415,8 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const commit = useCallback((card, source = 'tap', conf = null) => {
     const h = handRef.current, pid = expectedPlayer(h)
     if (!pid) return
-    metaRef.current[card] = { source, conf, at: new Date().toISOString() }
+    const px = pendingExRef.current
+    metaRef.current[card] = { source, conf, at: new Date().toISOString(), ...(px && performance.now() - px.t < 30000 ? { read: px.id } : {}) }
     const arm = lastArmRef.current
     const armWho = arm && performance.now() - arm.t < 2500 ? arm.who : null
     const renege = impossibleReason(h, card, pid) === 'void'
@@ -400,7 +424,8 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
       : armWho && armWho !== pid ? { card, expected: pid, arm: armWho } : null)
     if (renege) flagsRef.current.push({ type: 'renege', card, pid })
     else if (armWho && armWho !== pid) flagsRef.current.push({ type: 'out_of_turn', card, pid, arm: armWho })
-    setHand(playCard(h, card, pid)); setSuggest([]); stableRef.current = {}
+    const nh = playCard(h, card, pid); handRef.current = nh   // so a second card in the same read sees this one
+    setHand(nh); setSuggest([]); stableRef.current = {}
     navigator.vibrate?.(40)
   }, [])
 
@@ -426,20 +451,69 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
     else setSuggest(ranked.slice(0, 3))
   }
 
-  const askCloud = async () => {
-    const v = videoRef.current; if (!v?.videoWidth) return
-    setCloud({ busy: true, note: '' })
+  // One photo → Claude → the rules engine decides which card is new and whose it is
+  const readCards = async kind => {
+    const v = videoRef.current, h = handRef.current
+    if (!v?.videoWidth || cloudBusyRef.current || isHandOver(h) || !expectedPlayer(h)) return
+    motionRef.current?.consumed(); lastReadRef.current = performance.now()
+    if (kind === 'auto' && readsRef.current >= MAX_READS) { setCloud({ busy: false, note: `Paused automatic reads after ${MAX_READS} this hand. Tap ☁ Read now if needed.` }); return }
+    readsRef.current++; cloudBusyRef.current = true
+    setCloud(c => ({ ...c, busy: true }))
+    const t = currentTrick(h), tierNow = tierRef.current
+    const { image, crop } = cropJpeg(v)
     try {
-      const t = currentTrick(handRef.current)
       const r = await fetch('/api/read-cards', { method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ image: frameJpeg(v), expect: t.plays.length + 1, hint: t.plays.length ? `Already recorded this trick: ${t.plays.map(p => p.card).join(', ')}` : '' }) })
-      const j = await r.json()
+        body: JSON.stringify({ image, tier: tierNow, expect: t.plays.length + 1,
+          hint: t.plays.length ? `Already recorded in this trick: ${t.plays.map(p => p.card).join(', ')}. One more card may have just landed.` : 'A new trick may have just been led.' }) })
+      const j = await r.json().catch(() => ({}))
+      if (j.usage) setCost(c => addCost(c, tierNow, j.usage))
+      if (j.code === 'no_key') { setAuto(false); setCloud({ busy: false, note: 'Claude isn\'t set up yet: the AI key still needs adding in Vercel. Tap the cards for now.' }); return }
       if (!r.ok) throw new Error(j.error ?? r.status)
-      const ranked = correctRead(handRef.current, (j.cards ?? []).map(c => ({ card: c.card, conf: c.confidence })))
-      setSuggest(ranked.slice(0, 3).map(x => ({ ...x, cloud: true })))
-      flagsRef.current.push({ type: 'cloud_read' })
-      setCloud({ busy: false, note: ranked.length ? 'Claude read it. Tap the right card.' : 'Claude saw no new card.' })
-    } catch (e) { setCloud({ busy: false, note: 'Cloud check failed: ' + (e?.message ?? e) }) }
+      const cards = (j.cards ?? []).map(c => ({ card: c.card, conf: c.confidence, x: crop.x + c.x * crop.w, y: crop.y + c.y * crop.h }))
+      const info = { id: crypto.randomUUID(), t: performance.now(), trick: h.tricks.length - 1, before: t.plays.length, top: null }
+      putExample({ id: info.id, at: new Date().toISOString(), kind, image, crop, model: j.model, read: cards,
+        order: h.order, trick: info.trick, before: info.before, final: null })
+      handExRef.current.push(info); pendingExRef.current = info; setExCount(n => n + 1)
+
+      const now = handRef.current
+      const ranked = correctRead(now, cards)
+      if (!ranked.length) { setCloud({ busy: false, note: kind === 'manual' ? 'Claude saw no new card.' : '' }); return }
+      info.top = ranked[0].card
+      const sure = ranked.filter(c => c.conf >= CLAUDE_SURE && c.why !== 'void')
+      const order = sure.length > 1 ? bySeat(now, sure) : null
+      if (sure.length === 1 && ranked.filter(c => c.conf >= 0.5).length === 1) commit(sure[0].card, 'claude', sure[0].conf)
+      else if (order) for (const c of order) commit(c.card, 'claude', c.conf)
+      else setSuggest(ranked.slice(0, 3).map(x => ({ ...x, cloud: true })))
+      setCloud({ busy: false, note: '' })
+    } catch (e) { setCloud({ busy: false, note: 'Claude read failed: ' + (e?.message ?? e) }) }
+    finally { cloudBusyRef.current = false }
+  }
+  readCardsRef.current = readCards
+
+  // Two or more new cards in one photo: play them in turn order if each sits on its player's side
+  const bySeat = (h, cards) => {
+    const turn = [], ord = h.order, start = ord.indexOf(expectedPlayer(h))
+    for (let i = 0; i < cards.length; i++) turn.push(ord[(start + i) % ord.length])
+    const seatOf = c => seatForAngle((Math.atan2(c.y - 0.5, c.x - 0.5) * 180 / Math.PI + 360) % 360, anglesRef.current, 50)
+    const out = turn.map(pid => cards.find(c => seatOf(c) === pid))
+    return out.every(Boolean) && new Set(out).size === out.length ? out : null
+  }
+
+  // End of hand: label each photo with the cards that were really face up, and score Claude
+  const labelExamples = () => {
+    const list = handExRef.current; handExRef.current = []
+    if (!list.length) return
+    const h = handRef.current, meta = { ...metaRef.current }
+    let right = 0, checked = 0
+    const final = {}
+    for (const ex of list) {
+      const t = h.tricks[ex.trick]
+      const mine = t ? t.plays.filter(p => meta[p.card]?.read === ex.id) : []
+      final[ex.id] = t ? { shown: [...t.plays.slice(0, ex.before), ...mine].map(p => ({ card: p.card, pid: p.pid })), unsure: ex.before === 0 && !mine.length } : null
+      if (mine.length && ex.top) { checked++; if (mine[0].card === ex.top) right++ }
+    }
+    patchExamples(list.map(e => e.id), ex => ({ ...ex, final: final[ex.id]?.shown ?? null, unsure: final[ex.id]?.unsure ?? true, labeled_at: new Date().toISOString() }))
+    if (checked) setCost(c => { const n = { ...c, right: c.right + right, checked: c.checked + checked }; saveCost(n); return n })
   }
 
   const toggleRecord = () => {
@@ -489,13 +563,14 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
       doubler_count: linked?.doublerCount ?? 0, mult: getMultiplier(withExtras(r)), scores,
       flags: flagsRef.current,
       video: rec && startedRef.current ? { file: rec.file, start_s: Math.max(0, Math.round((startedRef.current - rec.at) / 1000)), end_s: Math.round((Date.now() - rec.at) / 1000) } : null,
-      app_version: 'cam-proto-3',
+      app_version: 'cam-proto-4',
     }
   }
 
   const finish = async () => {
     const r = handResult({ ...settled, bury })
     const scores = scoreFor(r)
+    labelExamples()
     setSend({ busy: true, error: '', done: '' })
     const { error: camErr } = await saveCamHand(camRow(r, scores)).catch(e => ({ error: e }))
     const camNote = camErr ? ` (camera copy not saved: ${camErr.message ?? camErr})` : ''
@@ -528,7 +603,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
         <video ref={videoRef} playsInline muted style={{ width: '100%', height: '100%', objectFit: 'fill' }} />
         <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
         <div style={{ position: 'absolute', top: 8, left: 8, right: 8, display: 'flex', justifyContent: 'space-between', gap: 6, fontSize: 12 }}>
-          <span style={pill}>📷 {status.cam} · ✋ {status.hands} · 🃏 {status.cards} · 📡 {screens ? `on ${screens} screen${screens > 1 ? 's' : ''}` : 'no screens yet'}</span>
+          <span style={pill}>📷 {status.cam} · ✋ {status.hands} · 🃏 {detectorRef.current ? status.cards : auto ? (cloud.busy ? 'Claude reading…' : 'Claude reads') : 'tap entry'} · 📡 {screens ? `on ${screens} screen${screens > 1 ? 's' : ''}` : 'no screens yet'}</span>
           <span style={{ ...pill, background: recording ? '#dc2626' : pill.background }}>{recording ? '● REC' : ''}</span>
         </div>
         {calib && <div style={banner}>Calibrating: <b>{nameOf(order[calib.i])}</b>, reach to the middle</div>}
@@ -541,7 +616,21 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
           <button className={`btn btn-sm ${recording ? 'btn-danger' : ''}`} onClick={toggleRecord} disabled={status.cam !== 'on'}>{recording ? '■ Stop recording' : '● Record'}</button>
           {videoUrl && <a className="btn btn-sm btn-success" href={videoUrl.url} download={`shed-${new Date().toISOString().slice(0, 16).replace(':', '')}.${videoUrl.ext}`}>⬇ Save video</a>}
           <button className="btn btn-sm" onClick={() => setCalib({ i: 0, angles: {}, since: performance.now() + 1000 })} disabled={status.hands !== 'on'}>✋ Calibrate seats{seatAngles ? ' ✓' : ''}</button>
-          <button className="btn btn-sm" onClick={askCloud} disabled={cloud.busy || over}>{cloud.busy ? 'Asking…' : '☁ Ask Claude'}</button>
+          <button className="btn btn-sm" onClick={() => readCards('manual')} disabled={cloud.busy || over}>{cloud.busy ? 'Reading…' : '☁ Read now'}</button>
+        </div>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
+          <span style={{ color: 'var(--text-muted)' }}>Claude reads cards</span>
+          <button className={`btn btn-sm ${auto ? 'btn-primary' : ''}`} onClick={() => { const v = !auto; setAuto(v); localStorage.setItem('shed_cam_auto', v ? '1' : '0') }}>{auto ? 'Auto ✓' : 'Off'}</button>
+          {[['sonnet', 'Sonnet (sharper)'], ['haiku', 'Haiku (cheaper)']].map(([t, label]) => (
+            <button key={t} className={`btn btn-sm ${tier === t ? 'btn-primary' : ''}`} onClick={() => { setTier(t); localStorage.setItem('shed_cam_tier', t) }}>{label}</button>
+          ))}
+          <span style={{ color: 'var(--text-secondary)' }}>
+            {cost.reads} read{cost.reads === 1 ? '' : 's'} today · ${cost.usd.toFixed(2)}{cost.checked ? ` · right ${cost.right} of ${cost.checked}` : ''}
+          </span>
+        </div>
+        <div style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, color: 'var(--text-secondary)' }}>
+          📚 {exCount} training photo{exCount === 1 ? '' : 's'} saved on this phone
+          {exCount > 0 && <button className="btn btn-sm" onClick={() => exportExamples()}>⬇ Export</button>}
         </div>
         {cloud.note && <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{cloud.note}</div>}
 
@@ -593,7 +682,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
             {suggest.length > 0 && (
               <div style={card}>
-                <div style={h2}>Not sure. Which card did {nameOf(next)} play?</div>
+                <div style={h2}>{suggest[0]?.cloud ? 'Claude isn\'t sure.' : 'Not sure.'} Which card did {nameOf(next)} play?</div>
                 <div style={{ display: 'flex', gap: 8 }}>{suggest.map(s => <CardChip key={s.card} card={s.card} sub={`${Math.round(s.score * 100)}%`} onClick={() => commit(s.card, s.cloud ? 'claude' : 'model-confirmed', s.conf)} />)}</div>
               </div>
             )}

@@ -224,6 +224,9 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const [exCount, setExCount] = useState(0)
   const autoRef = useRef(auto); autoRef.current = auto
   const guessRef = useRef(guess); guessRef.current = guess
+  const [autoStatus, setAutoStatus] = useState('')
+  const autoStatusRef = useRef('')
+  const showAuto = v => { if (autoStatusRef.current !== v) { autoStatusRef.current = v; setAutoStatus(v) } }
   const tierRef = useRef(tier); tierRef.current = tier
   const motionRef = useRef(null), cloudBusyRef = useRef(false), lastReadRef = useRef(0), readsRef = useRef(0)
   const pendingExRef = useRef(null), handExRef = useRef([]), readCardsRef = useRef(null)
@@ -338,6 +341,9 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
             const mw = motionRef.current ?? (motionRef.current = createMotionWatch())
             const m = mw.step(v, performance.now()), now = performance.now()
             const arm = lastArmRef.current, armAway = !arm || now - arm.t > SETTLE_MS
+            const hh = handRef.current, needPicker = !hh.picker && !guessRef.current?.strong && !seenCards(hh).length
+            showAuto(!autoRef.current ? 'off' : isHandOver(hh) ? 'over' : cloudBusyRef.current ? 'reading' : needPicker ? 'picker'
+              : m.moving ? 'moving' : !armAway ? 'arm' : m.pending ? 'settling' : 'watching')
             if (autoRef.current && !detectorRef.current && m.pending && !m.moving && now - m.lastMove > SETTLE_MS && armAway
               && now - lastReadRef.current > 1200 && !cloudBusyRef.current) readCardsRef.current?.('auto')
           }
@@ -480,7 +486,10 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
       const now = handRef.current
       const ranked = correctRead(now, cards)
-      if (!ranked.length) { setCloud({ busy: false, note: kind === 'manual' ? 'Claude saw no new card.' : '' }); return }
+      if (!ranked.length) {
+        setCloud({ busy: false, note: cards.length ? `Last photo: Claude saw ${cards.map(c => cardLabel(c.card)).join(', ')}, nothing new.` : 'Last photo: Claude saw no face-up cards.' })
+        return
+      }
       info.top = ranked[0].card
       const sure = ranked.filter(c => c.conf >= CLAUDE_SURE && c.why !== 'void')
       const order = sure.length > 1 ? bySeat(now, sure) : null
@@ -633,6 +642,18 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
             {cost.reads} read{cost.reads === 1 ? '' : 's'} today · ${cost.usd.toFixed(2)}{cost.checked ? ` · right ${cost.right} of ${cost.checked}` : ''}
           </span>
         </div>
+        {auto && autoStatus && (
+          <div style={{ fontSize: 14, padding: '6px 10px', borderRadius: 8, background: 'var(--bg-surface)', border: '1px solid var(--border)' }}>
+            {{ picker: '⏸ Tap who picked to start Claude reading the cards.',
+               moving: '👀 Movement in the middle… waiting for it to stop.',
+               arm: '✋ Hand in the middle… waiting for it to pull back.',
+               settling: '⏳ Holding still… photo in a moment.',
+               watching: '🟢 Watching for the next card.',
+               reading: '☁ Claude is reading the photo…',
+               over: '✓ Hand over.' }[autoStatus] ?? ''}
+            {autoStatus === 'moving' && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>If this never stops, the phone itself is moving. It needs to sit still, propped up or on the stand.</div>}
+          </div>
+        )}
         <div style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13, color: 'var(--text-secondary)' }}>
           📚 {exCount} training photo{exCount === 1 ? '' : 's'} saved on this phone
           {exCount > 0 && <button className="btn btn-sm" onClick={() => exportExamples()}>⬇ Export</button>}

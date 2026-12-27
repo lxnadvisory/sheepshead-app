@@ -223,6 +223,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const [cost, setCost] = useState(loadCost)
   const [exCount, setExCount] = useState(0)
   const autoRef = useRef(auto); autoRef.current = auto
+  const guessRef = useRef(guess); guessRef.current = guess
   const tierRef = useRef(tier); tierRef.current = tier
   const motionRef = useRef(null), cloudBusyRef = useRef(false), lastReadRef = useRef(0), readsRef = useRef(0)
   const pendingExRef = useRef(null), handExRef = useRef([]), readCardsRef = useRef(null)
@@ -456,6 +457,8 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
     const v = videoRef.current, h = handRef.current
     if (!v?.videoWidth || cloudBusyRef.current || isHandOver(h) || !expectedPlayer(h)) return
     motionRef.current?.consumed(); lastReadRef.current = performance.now()
+    // During the deal and the pick nothing is face up, so automatic reads wait until a picker is known
+    if (kind === 'auto' && !h.picker && !guessRef.current?.strong && !seenCards(h).length) return
     if (kind === 'auto' && readsRef.current >= MAX_READS) { setCloud({ busy: false, note: `Paused automatic reads after ${MAX_READS} this hand. Tap ☁ Read now if needed.` }); return }
     readsRef.current++; cloudBusyRef.current = true
     setCloud(c => ({ ...c, busy: true }))

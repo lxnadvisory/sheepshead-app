@@ -16,6 +16,7 @@ import {
 import { createPickerWatcher } from './pickerGuess.js'
 import { createHandTracker, armAngle, seatForAngle, defaultSeatAngles } from './handTracker.js'
 import { createCardDetector, frameJpeg } from './cardDetector.js'
+import { startPublisher, startViewer, watchState, STATE } from './liveLink.js'
 
 const STORE = 'shed_cam_practice_v1'
 const LENS_KEY = 'shed_cam_lens'
@@ -129,6 +130,8 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const recorderRef = useRef(null), chunksRef = useRef([])
   const lastArmRef = useRef(null), stableRef = useRef({})
   const handRef = useRef(null)
+  const mixRef = useRef(null), mixStreamRef = useRef(null), publisherRef = useRef(null)
+  const [aspect, setAspect] = useState('16 / 9')
 
   const [status, setStatus] = useState({ cam: 'starting', hands: 'loading', cards: 'loading' })
   const [hand, setHand] = useState(() => newHand({ order }))
@@ -176,14 +179,20 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const channelRef = useRef(null)
   useEffect(() => {
     if (!supabase) return
-    const ch = supabase.channel('shed-cam-live'); ch.subscribe(); channelRef.current = ch
-    return () => { supabase.removeChannel(ch) }
+    const ch = supabase.channel(STATE); ch.subscribe(); channelRef.current = ch
+    // Video + overlay to the app's camera window and /cam?watch
+    const pub = startPublisher(() => mixStreamRef.current)
+    publisherRef.current = pub
+    const id = setInterval(() => sendStateRef.current?.(), 3000)   // so screens that join late catch up
+    return () => { clearInterval(id); pub.stop(); supabase.removeChannel(ch) }
   }, [])
-  useEffect(() => {
-    channelRef.current?.send({ type: 'broadcast', event: 'state', payload: {
-      names: Object.fromEntries(order.map(p => [p, nameOf(p)])), hand, next: expectedPlayer(hand), partner: partnerOf(hand), at: Date.now(),
-    } })
-  }, [hand]) // eslint-disable-line react-hooks/exhaustive-deps
+  const sendState = () => channelRef.current?.send({ type: 'broadcast', event: 'state', payload: {
+    names: Object.fromEntries(order.map(p => [p, nameOf(p)])), hand: { ...hand, picker: hand.picker ?? guess?.pid ?? null },
+    pickerGuessed: !hand.picker && Boolean(guess), next: expectedPlayer(hand), partner: hand.isLoner ? null : partnerOf({ ...hand, picker: hand.picker ?? guess?.pid }) ?? (!hand.picker && !guess ? playedBy(hand, 'JD') : null),
+    practice: practice.length, at: Date.now(),
+  } })
+  const sendStateRef = useRef(sendState); sendStateRef.current = sendState
+  useEffect(() => { sendState() }, [hand, guess]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Camera + models
   useEffect(() => {
@@ -245,6 +254,17 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
             }
             onDetections(found)
           }
+          // Composite video + overlay for other screens (~960px wide)
+          let mix = mixRef.current
+          if (!mix) {
+            mix = mixRef.current = document.createElement('canvas')
+            mix.width = 960; mix.height = Math.round(960 * v.videoHeight / v.videoWidth)
+            mixStreamRef.current = mix.captureStream?.(15) ?? null
+            publisherRef.current?.refresh()
+          }
+          const m = mix.getContext('2d')
+          m.drawImage(v, 0, 0, mix.width, mix.height)
+          m.drawImage(c, 0, 0, mix.width, mix.height)
         }
         raf = requestAnimationFrame(loop)
       }
@@ -275,6 +295,8 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
     if (cap && cap.min < 1) { await track.applyConstraints({ advanced: [{ zoom: cap.min }] }).catch(() => {}) }
     setZoom(cap && cap.max > cap.min ? { min: cap.min, max: cap.max, value: cap.min < 1 ? cap.min : (track.getSettings().zoom ?? 1) } : null)
     setLens(track.getSettings?.().deviceId ?? deviceId)
+    const vw = videoRef.current.videoWidth, vh = videoRef.current.videoHeight
+    if (vw && vh) setAspect(`${vw} / ${vh}`)
     setStatus(s => ({ ...s, cam: 'on' }))
   }
 
@@ -365,8 +387,8 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
   return (
     <div style={{ ...page, padding: 0, gap: 0 }}>
-      <div style={{ position: 'relative', background: '#000', width: '100%', aspectRatio: '16 / 9', maxHeight: '58vh' }}>
-        <video ref={videoRef} playsInline muted style={{ width: '100%', height: '100%', objectFit: 'contain' }} />
+      <div style={{ position: 'relative', background: '#000', width: '100%', aspectRatio: aspect, maxHeight: '58vh', margin: '0 auto' }}>
+        <video ref={videoRef} playsInline muted style={{ width: '100%', height: '100%', objectFit: 'fill' }} />
         <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
         <div style={{ position: 'absolute', top: 8, left: 8, right: 8, display: 'flex', justifyContent: 'space-between', gap: 6, fontSize: 12 }}>
           <span style={pill}>📷 {status.cam} · ✋ {status.hands} · 🃏 {status.cards}</span>
@@ -563,23 +585,24 @@ function practiceTotals(practice) {
 // /cam?watch — follow the camera phone live from another screen
 function WatchView() {
   const [s, setS] = useState(null)
-  useEffect(() => {
-    if (!supabase) return
-    const ch = supabase.channel('shed-cam-live').on('broadcast', { event: 'state' }, ({ payload }) => setS(payload)).subscribe()
-    return () => { supabase.removeChannel(ch) }
-  }, [])
-  if (!s?.hand) return <div style={page}><Header /><div style={card}>Waiting for the camera phone…</div></div>
-  const nm = p => s.names?.[p] ?? p
-  const t = s.hand.tricks[s.hand.tricks.length - 1]
+  const [stream, setStream] = useState(null), [status, setStatus] = useState('waiting')
+  const vref = useRef(null)
+  useEffect(() => watchState(setS), [])
+  useEffect(() => startViewer({ onStream: setStream, onStatus: setStatus }), [])
+  useEffect(() => { if (vref.current) vref.current.srcObject = stream }, [stream])
+  const nm = p => s?.names?.[p] ?? p
+  const t = s?.hand?.tricks[s.hand.tricks.length - 1]
   return (
     <div style={{ ...page, fontSize: 20 }}>
       <Header />
-      <div style={card}>
+      <video ref={vref} autoPlay playsInline muted style={{ width: '100%', borderRadius: 12, background: '#000', display: stream ? 'block' : 'none' }} />
+      {!stream && <div style={card}>Video: {status === 'waiting' ? 'waiting for the camera phone (open /cam on it)…' : status}</div>}
+      {s?.hand && <div style={card}>
         <div>Picker <b>{nm(s.hand.picker) ?? '…'}</b> · Partner <b>{s.partner ? nm(s.partner) : '?'}</b></div>
         <div style={{ display: 'flex', gap: 10, margin: '14px 0' }}>{t.plays.map(p => <CardChip key={p.card} card={p.card} sub={nm(p.pid)} />)}</div>
         {s.next && <div>Next to play: <b>{nm(s.next)}</b> · trick {s.hand.tricks.length} of 6</div>}
         <TrickLog hand={s.hand} nameOf={nm} />
-      </div>
+      </div>}
     </div>
   )
 }

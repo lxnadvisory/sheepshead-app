@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from 'react'
+import { useState, useEffect, useMemo, useRef, Suspense, lazy } from 'react'
 import Scoreboard         from '../components/Scoreboard'
 import HandEntryModal     from '../components/HandEntryModal'
 import FupModal           from '../components/FupModal'
@@ -10,6 +10,8 @@ import InGameStats, { computeStreaks, streakStyle } from '../components/InGameSt
 import Avatar from '../components/Avatar'
 import DealerButton from '../components/DealerButton'
 import { exportData } from '../utils/backup'
+// EXPERIMENTAL: view-only camera window (loaded on demand)
+const CameraCorner = lazy(() => import('../camera/CameraCorner'))
 import { nightKey } from '../lib/analytics'
 import { handParticipants, pendingDoublers, isLeaster, isPass, displayNumbers, dealtCount } from '../utils/hands'
 import { getSitOuts, nextActiveDealerIndex } from '../utils/dealer'
@@ -457,6 +459,7 @@ function ActiveGameView({ session, players: allRosterPlayers, getPlayer, getDisp
             style={{ position: 'fixed', bottom: 24, right: 24, borderRadius: 32, boxShadow: '0 4px 20px rgba(99,102,241,0.45)', paddingLeft: 20, paddingRight: 20, zIndex: 100 }}>
             + Log Hand
           </button>
+          <Suspense fallback={null}><CameraCorner /></Suspense>
         </>
       )}
 

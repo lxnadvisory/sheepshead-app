@@ -13,7 +13,7 @@ lazy-loaded route in `src/main.jsx`, one rewrite in `vercel.json`).
 | Hand tracking (MediaPipe Hand Landmarker, on the phone) → which seat an arm came from; flags out-of-turn plays | `handTracker.js` | free |
 | Card recognition: YOLO model on the phone (ONNX Runtime Web), once trained | `cardDetector.js`, model in `public/models/` | free |
 | Hard frames only: Claude reads one photo | `api/read-cards.js` (Sonnet 5.5) | ~half a cent per call |
-| Live view for another screen (TV): Supabase Realtime broadcast, no table | `/cam?watch` | free |
+| Live video + tracking overlay to other screens: WebRTC straight from the phone (Supabase Realtime broadcast only for the handshake and trick state, no table) | `liveLink.js`, the 📷 Camera window on Game Night (`CameraCorner.jsx`), `/cam?watch` | free |
 
 Who played a card mostly comes from the rules: the leader is known (dealer's
 left, then each trick's winner), so the order is fixed. Hand tracking is a

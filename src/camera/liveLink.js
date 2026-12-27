@@ -7,8 +7,12 @@ const RTC = 'shed-cam-rtc'
 export const STATE = 'shed-cam-live'
 const ICE = { iceServers: [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] }] }
 
-/** Camera phone side. Sends `stream` to every screen that asks. Returns stop(). */
-export function startPublisher(getStream) {
+/**
+ * Camera phone side. Sends `stream` to every screen that asks. When a network
+ * blocks direct video, screens ask for frames instead: getFrame() returns a
+ * small JPEG data URL, sent ~4×/s through the broadcast channel.
+ */
+export function startPublisher(getStream, getFrame) {
   if (!supabase || !window.RTCPeerConnection) return () => {}
   const peers = new Map()   // viewerId → RTCPeerConnection
   const ch = supabase.channel(RTC, { config: { broadcast: { self: false } } })
@@ -31,7 +35,16 @@ export function startPublisher(getStream) {
     send('offer', { viewerId, sdp: pc.localDescription.toJSON() })
   }
 
+  const framesFor = new Map()   // viewerId → last time it asked
+  const frameTimer = setInterval(() => {
+    const now = Date.now()
+    for (const [id, t] of framesFor) if (now - t > 10000) framesFor.delete(id)
+    if (!framesFor.size) return
+    const jpg = getFrame?.()
+    if (jpg) send('frame', { jpg, at: now })
+  }, 250)
   ch.on('broadcast', { event: 'hello' }, ({ payload }) => { if (payload.raw) rawFor.add(payload.viewerId); connect(payload.viewerId) })
+    .on('broadcast', { event: 'want-frames' }, ({ payload }) => framesFor.set(payload.viewerId, Date.now()))
     .on('broadcast', { event: 'answer' }, ({ payload }) => peers.get(payload.viewerId)?.setRemoteDescription(payload.sdp).catch(() => {}))
     .on('broadcast', { event: 'ice' }, ({ payload }) => {
       if (payload.from === 'view') peers.get(payload.viewerId)?.addIceCandidate(payload.candidate).catch(() => {})
@@ -41,8 +54,8 @@ export function startPublisher(getStream) {
   return {
     /** Re-send to everyone, e.g. after switching lens. */
     refresh() { [...peers.keys()].forEach(connect) },
-    count: () => [...peers.values()].filter(pc => pc.connectionState === 'connected').length,
-    stop() { peers.forEach(pc => pc.close()); peers.clear(); supabase.removeChannel(ch) },
+    count: () => [...peers.values()].filter(pc => pc.connectionState === 'connected').length + framesFor.size,
+    stop() { clearInterval(frameTimer); peers.forEach(pc => pc.close()); peers.clear(); supabase.removeChannel(ch) },
   }
 }
 
@@ -50,23 +63,34 @@ export function startPublisher(getStream) {
  * Screen side. onStream(MediaStream|null), onStatus('waiting'|'connecting'|'live'|'lost').
  * Returns stop().
  */
-export function startViewer({ onStream, onStatus }) {
+export function startViewer({ onStream, onStatus, onFrame }) {
   if (!supabase || !window.RTCPeerConnection) { onStatus?.('unsupported'); return () => {} }
   const viewerId = crypto.randomUUID()
-  let pc = null, retry = 0, raw = false, blackSince = 0, probe = 0
+  let pc = null, retry = 0, raw = false, blackSince = 0, probe = 0, frames = false, frameAsk = 0, connectTimer = 0
+  // Direct video blocked (or too slow to connect): switch to frames through the channel
+  const useFrames = () => {
+    if (frames) return
+    frames = true; clearTimeout(connectTimer); pc?.close(); pc = null
+    onStream?.(null); onStatus?.('frames')
+    const ask = () => send('want-frames', { viewerId })
+    ask(); frameAsk = setInterval(ask, 4000)
+  }
   const ch = supabase.channel(RTC, { config: { broadcast: { self: false } } })
   const send = (event, payload) => ch.send({ type: 'broadcast', event, payload })
   const hello = () => { if (!pc) onStatus?.('waiting'); send('hello', { viewerId, raw }) }
 
   ch.on('broadcast', { event: 'offer' }, async ({ payload }) => {
-      if (payload.viewerId !== viewerId) return
+      if (payload.viewerId !== viewerId || frames) return
+      clearTimeout(connectTimer)
+      connectTimer = setTimeout(() => { if (pc?.connectionState !== 'connected') useFrames() }, 9000)
       pc?.close()
       pc = new RTCPeerConnection(ICE)
       onStatus?.('connecting')
-      pc.ontrack = e => { onStream?.(e.streams[0]); onStatus?.('live'); watchForBlack(e.streams[0]) }
+      pc.ontrack = e => { onStream?.(e.streams[0]); watchForBlack(e.streams[0]) }
       pc.onicecandidate = e => e.candidate && send('ice', { viewerId, from: 'view', candidate: e.candidate.toJSON() })
       pc.onconnectionstatechange = () => {
-        if (pc.connectionState === 'failed') { onStatus?.('failed'); onStream?.(null) }
+        if (pc.connectionState === 'connected') { clearTimeout(connectTimer); onStatus?.('live') }
+        else if (pc.connectionState === 'failed') useFrames()
         else if (pc.connectionState === 'disconnected') { onStatus?.('lost'); onStream?.(null) }
       }
       await pc.setRemoteDescription(payload.sdp)
@@ -77,7 +101,8 @@ export function startViewer({ onStream, onStatus }) {
     .on('broadcast', { event: 'ice' }, ({ payload }) => {
       if (payload.viewerId === viewerId && payload.from === 'pub') pc?.addIceCandidate(payload.candidate).catch(() => {})
     })
-    .on('broadcast', { event: 'publisher-up' }, hello)
+    .on('broadcast', { event: 'publisher-up' }, () => { if (!frames) hello() })
+    .on('broadcast', { event: 'frame' }, ({ payload }) => { if (frames) { onFrame?.(payload.jpg); onStatus?.('frames-live') } })
     .subscribe(s => { if (s === 'SUBSCRIBED') hello() })
 
   // Some phones send the drawn-on overlay as black frames: if the picture stays
@@ -102,10 +127,10 @@ export function startViewer({ onStream, onStatus }) {
 
   // Keep asking every few seconds until a camera answers or after it drops
   retry = setInterval(() => {
-    if (!pc || ['failed', 'disconnected', 'closed'].includes(pc.connectionState)) hello()
+    if (!frames && (!pc || ['failed', 'disconnected', 'closed'].includes(pc.connectionState))) hello()
   }, 4000)
 
-  return () => { clearInterval(retry); clearInterval(probe); pc?.close(); supabase.removeChannel(ch) }
+  return () => { clearInterval(retry); clearInterval(probe); clearInterval(frameAsk); clearTimeout(connectTimer); pc?.close(); supabase.removeChannel(ch) }
 }
 
 /** Trick state from the camera phone. Returns stop(). */

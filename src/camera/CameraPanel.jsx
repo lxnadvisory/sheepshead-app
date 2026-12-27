@@ -16,12 +16,13 @@ export default function CameraPanel({ game, onHand }) {
   const [status, setStatus] = useState('waiting')
   const [s, setS] = useState(null)
   const [note, setNote] = useState('')
+  const [frame, setFrame] = useState(null)
   const vref = useRef(null)
   const gameRef = useRef(game); gameRef.current = game
   const onHandRef = useRef(onHand); onHandRef.current = onHand
 
   useEffect(() => watchState(setS), [])
-  useEffect(() => (open ? startViewer({ onStream: setStream, onStatus: setStatus }) : undefined), [open])
+  useEffect(() => (open ? startViewer({ onStream: setStream, onStatus: setStatus, onFrame: setFrame }) : undefined), [open])
   useEffect(() => { if (vref.current) vref.current.srcObject = stream }, [stream, open])
 
   // Tell the camera phone about this game, now and every few seconds
@@ -60,9 +61,11 @@ export default function CameraPanel({ game, onHand }) {
           <div style={{ background: '#000', minHeight: 60 }}>
             {status === 'live' && stream && null}
             <video ref={vref} autoPlay playsInline muted style={{ width: '100%', maxHeight: '55vh', objectFit: 'contain', display: stream ? 'block' : 'none' }} />
-            {!stream && (
+            {!stream && frame && <img src={frame} alt="camera" style={{ width: '100%', maxHeight: '55vh', objectFit: 'contain', display: 'block' }} />}
+            {!stream && !frame && (
               <div style={{ color: '#ccc', padding: 16, fontSize: 13 }}>
                 {status === 'unsupported' ? 'This browser can’t show live video.'
+                  : status === 'frames' ? 'Your network blocks direct video, so switching to the backup route…'
                   : status === 'failed' ? <>Found the camera phone but the video couldn't get through. Put the phone and this screen on the <b>same Wi-Fi</b> (not cellular), then reload.</>
                   : status === 'lost' ? 'Lost the camera phone. Reconnecting…'
                   : status === 'retrying-plain' ? 'The picture came through black, so I asked the phone for its plain camera. One moment…'

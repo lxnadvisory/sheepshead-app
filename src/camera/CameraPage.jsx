@@ -249,7 +249,16 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
     if (!supabase) return
     const ch = supabase.channel(STATE); ch.subscribe(); channelRef.current = ch
     // Video + overlay to the app's camera window and /cam?watch
-    const pub = startPublisher(raw => (raw ? streamRef.current : mixStreamRef.current ?? streamRef.current))
+    // Small JPEG of what's on screen, for screens whose network blocks direct video
+    const shot = document.createElement('canvas')
+    const getFrame = () => {
+      const src = mixRef.current
+      if (!src?.width) return null
+      shot.width = 480; shot.height = Math.round(480 * src.height / src.width)
+      shot.getContext('2d').drawImage(src, 0, 0, shot.width, shot.height)
+      return shot.toDataURL('image/jpeg', 0.55)
+    }
+    const pub = startPublisher(raw => (raw ? streamRef.current : mixStreamRef.current ?? streamRef.current), getFrame)
     publisherRef.current = pub
     const cid = setInterval(() => setScreens(pub.count?.() ?? 0), 2000)
     const id = setInterval(() => sendStateRef.current?.(), 3000)   // so screens that join late catch up
@@ -764,7 +773,8 @@ function WatchView() {
   const [stream, setStream] = useState(null), [status, setStatus] = useState('waiting')
   const vref = useRef(null)
   useEffect(() => watchState(setS), [])
-  useEffect(() => startViewer({ onStream: setStream, onStatus: setStatus }), [])
+  const [frame, setFrame] = useState(null)
+  useEffect(() => startViewer({ onStream: setStream, onStatus: setStatus, onFrame: setFrame }), [])
   useEffect(() => { if (vref.current) vref.current.srcObject = stream }, [stream])
   const nm = p => s?.names?.[p] ?? p
   const t = s?.hand?.tricks[s.hand.tricks.length - 1]
@@ -772,7 +782,8 @@ function WatchView() {
     <div style={{ ...page, fontSize: 20 }}>
       <Header />
       <video ref={vref} autoPlay playsInline muted style={{ width: '100%', borderRadius: 12, background: '#000', display: stream ? 'block' : 'none' }} />
-      {!stream && <div style={card}>Video: {status === 'waiting' ? 'waiting for the camera phone (open /cam on it)…' : status}</div>}
+      {!stream && frame && <img src={frame} alt="camera" style={{ width: '100%', borderRadius: 12 }} />}
+      {!stream && !frame && <div style={card}>Video: {status === 'waiting' ? 'waiting for the camera phone (open /cam on it)…' : status}</div>}
       {s?.hand && <div style={card}>
         <div>Picker <b>{nm(s.hand.picker) ?? '…'}</b> · Partner <b>{s.partner ? nm(s.partner) : '?'}</b></div>
         <div style={{ display: 'flex', gap: 10, margin: '14px 0' }}>{t.plays.map(p => <CardChip key={p.card} card={p.card} sub={nm(p.pid)} />)}</div>

@@ -599,7 +599,9 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
   return (
     <div style={{ ...page, padding: 0, gap: 0 }}>
-      <div style={{ position: 'relative', background: '#000', width: '100%', aspectRatio: aspect, maxHeight: '58vh', margin: '0 auto' }}>
+      <div style={{ position: 'relative', background: '#000', aspectRatio: aspect, margin: '0 auto',
+        // keep the box exactly the camera's shape, so the overlay (and what other screens see) isn't squashed
+        width: `min(100%, calc(58vh * ${aspect.replace(' / ', ' / ')}))` }}>
         <video ref={videoRef} playsInline muted style={{ width: '100%', height: '100%', objectFit: 'fill' }} />
         <canvas ref={canvasRef} style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', pointerEvents: 'none' }} />
         <div style={{ position: 'absolute', top: 8, left: 8, right: 8, display: 'flex', justifyContent: 'space-between', gap: 6, fontSize: 12 }}>

@@ -12,6 +12,8 @@ const red = c => /[HD]$/.test(c)
 
 export default function CameraPanel({ game, onHand }) {
   const [open, setOpen] = useState(true)
+  const [big, setBig] = useState(false)
+  const [ar, setAr] = useState(4 / 3)          // camera width ÷ height
   const [stream, setStream] = useState(null)
   const [status, setStatus] = useState('waiting')
   const [s, setS] = useState(null)
@@ -44,6 +46,12 @@ export default function CameraPanel({ game, onHand }) {
     } catch (e) { return { ok: false, error: e?.message ?? String(e) } }
   }), [])
 
+  const media = big
+    ? { width: '100%', height: 'auto', display: 'block' }
+    : { width: '100%', height: 'auto', display: 'block' }
+  // Box is the camera's own shape, as tall as allowed but never wider than the card
+  const tall = big ? 'min(78vh, 900px)' : 'min(38vh, 320px)'
+  const boxW = `min(100%, calc(${tall} * ${ar}))`
   const fresh = s && Date.now() - s.at < 15000
   const nm = p => s?.names?.[p] ?? game?.names?.[p] ?? '?'
   const hand = fresh ? s.hand : null
@@ -57,13 +65,15 @@ export default function CameraPanel({ game, onHand }) {
         <button className="btn btn-ghost btn-sm" onClick={() => setOpen(o => !o)}>{open ? 'Hide' : 'Show'}</button>
       </div>
       {open && (
-        <>
-          <div style={{ background: '#000', minHeight: 60 }}>
-            {status === 'live' && stream && null}
-            <video ref={vref} autoPlay playsInline muted style={{ width: '100%', maxHeight: '55vh', objectFit: 'contain', display: stream ? 'block' : 'none' }} />
-            {!stream && frame && <img src={frame} alt="camera" style={{ width: '100%', maxHeight: '55vh', objectFit: 'contain', display: 'block' }} />}
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 12, padding: '0 12px 12px', alignItems: 'flex-start' }}>
+          <div onClick={() => (stream || frame) && setBig(b => !b)} title={stream || frame ? 'Tap to make bigger or smaller' : ''}
+            style={{ background: '#000', borderRadius: 8, overflow: 'hidden', flex: stream || frame ? `0 1 ${boxW}` : '1 1 260px',
+              width: stream || frame ? boxW : undefined, maxWidth: '100%', cursor: stream || frame ? 'zoom-in' : 'default', lineHeight: 0 }}>
+            <video ref={vref} autoPlay playsInline muted onLoadedMetadata={e => e.target.videoWidth && setAr(e.target.videoWidth / e.target.videoHeight)}
+              style={{ ...media, display: stream ? 'block' : 'none' }} />
+            {!stream && frame && <img src={frame} alt="camera" onLoad={e => e.target.naturalWidth && setAr(e.target.naturalWidth / e.target.naturalHeight)} style={media} />}
             {!stream && !frame && (
-              <div style={{ color: '#ccc', padding: 16, fontSize: 13 }}>
+              <div style={{ color: '#ccc', padding: 16, fontSize: 13, lineHeight: 1.4 }}>
                 {status === 'unsupported' ? 'This browser can’t show live video.'
                   : status === 'frames' ? 'Your network blocks direct video, so switching to the backup route…'
                   : status === 'failed' ? <>Found the camera phone but the video couldn't get through. Put the phone and this screen on the <b>same Wi-Fi</b> (not cellular), then reload.</>
@@ -75,7 +85,7 @@ export default function CameraPanel({ game, onHand }) {
               </div>
             )}
           </div>
-          <div style={{ padding: '8px 12px', fontSize: 13 }}>
+          <div style={{ flex: '1 1 220px', minWidth: 0, fontSize: 14 }}>
             {!hand ? <div style={{ color: 'var(--text-muted)' }}>No hand being tracked yet.</div> : (
               <>
                 <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, color: 'var(--text-muted)' }}>
@@ -98,7 +108,7 @@ export default function CameraPanel({ game, onHand }) {
             )}
             {note && <div style={{ marginTop: 4, color: 'var(--success)' }}>✓ {note}</div>}
           </div>
-        </>
+        </div>
       )}
     </div>
   )

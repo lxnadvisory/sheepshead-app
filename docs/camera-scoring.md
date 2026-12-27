@@ -31,7 +31,7 @@ bury going down). Shown as a suggestion with a one-tap fix (`pickerGuess.js`).
 the partner. J♦ in the bury → going alone. Picker played J♦ → partner is whoever
 played J♥; if the picker held that too, J♠; then J♣; picker held all four →
 alone. A jack in the bury counts as the picker's. One-tap fix at the end of the
-hand (`autoJack` in `rules.js`).
+hand (`autoJack` in `rules.js`). Going alone by choice ("jacking off") is a button the table taps during the hand.
 
 **Lens:** prefers the phone's ultra-wide (0.5x) back camera when the browser
 lists it, or zoom below 1 when the camera supports it; a Lens row switches.

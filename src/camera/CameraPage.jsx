@@ -410,8 +410,10 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
                     onClick={() => setHand(h => ({ ...h, picker: h.picker === p ? null : p }))}>{nameOf(p)}</button>
                 ))}
               </div>
+              <button className={`btn btn-sm ${hand.isLoner ? 'btn-danger' : 'btn-ghost'}`} style={{ marginBottom: 6 }}
+                onClick={() => setHand(h => ({ ...h, isLoner: !h.isLoner }))}>{hand.isLoner ? '★ Going alone (tap to undo)' : 'Picker going alone'}</button>
               <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>
-                Partner <b style={{ color: 'var(--text-primary)' }}>{partner ? nameOf(partner) : playedBy(hand, 'JD') && playedBy(hand, 'JD') === picker ? 'picker has J♦: next jack down decides' : 'whoever plays J♦'}</b>
+                Partner <b style={{ color: 'var(--text-primary)' }}>{hand.isLoner ? 'none, going alone' : partner ? nameOf(partner) : playedBy(hand, 'JD') && playedBy(hand, 'JD') === picker ? 'picker has J♦: next jack down decides' : 'whoever plays J♦'}</b>
               </div>
               <div style={{ display: 'flex', gap: 6, marginTop: 8, minHeight: 56 }}>
                 {trick.plays.map(p => <CardChip key={p.card} card={p.card} sub={nameOf(p.pid)} />)}

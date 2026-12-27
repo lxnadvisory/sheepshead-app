@@ -16,7 +16,7 @@ import {
 import { createPickerWatcher } from './pickerGuess.js'
 import { createHandTracker, armAngle, seatForAngle, defaultSeatAngles } from './handTracker.js'
 import { createCardDetector, frameJpeg } from './cardDetector.js'
-import { startPublisher, startViewer, watchState, STATE } from './liveLink.js'
+import { startPublisher, startViewer, watchState, STATE, watchGame, sendHand } from './liveLink.js'
 
 const STORE = 'shed_cam_practice_v1'
 const LENS_KEY = 'shed_cam_lens'
@@ -54,22 +54,34 @@ function CameraScorer() {
     })
   }, [])
 
-  const nameOf = id => names[id] ?? id
+  // A game open in the practice app (Game Night) on any screen: use its players,
+  // dealer and multipliers, and log scored hands into it. Sticky once seen, so a
+  // missed update never reshuffles a hand in progress.
+  const [link, setLink] = useState(null), [useLink, setUseLink] = useState(true), [now, setNow] = useState(Date.now())
+  const useLinkRef = useRef(useLink); useLinkRef.current = useLink
+  useEffect(() => watchGame(g => { if (useLinkRef.current) setLink(prev => (prev && JSON.stringify({ ...prev, at: 0 }) === JSON.stringify({ ...g, at: 0 }) ? { ...prev, at: g.at } : g)) }), [])
+  useEffect(() => { const id = setInterval(() => setNow(Date.now()), 2000); return () => clearInterval(id) }, [])
+  const linked = useLink ? link : null
+  const linkStale = linked && now - linked.at > 12000
+
+  const nameOf = id => linked?.names?.[id] ?? names[id] ?? id
   const sitOuts = getSitOuts(seats, [], dealerIdx)
   // Clockwise from the dealer's left, skipping anyone sitting out: the 5 dealt in
-  const order = seats.length ? seats.map((_, i) => seats[(dealerIdx + 1 + i) % seats.length]).filter(p => !sitOuts.includes(p)) : []
+  const order = linked ? linked.order
+    : seats.length ? seats.map((_, i) => seats[(dealerIdx + 1 + i) % seats.length]).filter(p => !sitOuts.includes(p)) : []
 
   if (phase === 'setup') {
-    return <Setup {...{ roster, seats, setSeats, names, setNames, dealerIdx, setDealerIdx, nameOf, practice, setPractice }}
+    return <Setup {...{ roster, seats, setSeats, names, setNames, dealerIdx, setDealerIdx, nameOf, practice, setPractice, linked, linkStale }}
+      onUnlink={() => { setUseLink(false); setLink(null) }} onRelink={() => setUseLink(true)} canRelink={!useLink}
       onStart={() => setPhase('live')} />
   }
-  return <Live {...{ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, practice }}
+  return <Live {...{ order, seats: linked ? linked.players : seats, dealerIdx, nameOf, seatAngles, setSeatAngles, practice, linked, linkStale }}
     onBack={() => setPhase('setup')}
     onScored={hand => { setPractice(p => [...p, hand]); setDealerIdx(i => (i + 1) % seats.length) }} />
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-function Setup({ roster, seats, setSeats, names, setNames, dealerIdx, setDealerIdx, nameOf, practice, setPractice, onStart }) {
+function Setup({ roster, seats, setSeats, names, setNames, dealerIdx, setDealerIdx, nameOf, practice, setPractice, onStart, linked, linkStale, onUnlink, onRelink, canRelink }) {
   const [typed, setTyped] = useState('')
   const add = (id, name) => {
     if (seats.includes(id) || seats.length >= 7) return
@@ -80,9 +92,26 @@ function Setup({ roster, seats, setSeats, names, setNames, dealerIdx, setDealerI
     const s = [...seats]; [s[i], s[j]] = [s[j], s[i]]; setSeats(s)
   }
   const totals = practiceTotals(practice)
+  if (linked) {
+    return (
+      <div style={page}>
+        <Header />
+        <div style={{ ...card, borderColor: 'var(--success)' }}>
+          <div style={h2}>Linked to tonight's practice game{linkStale ? ' (not heard from it lately)' : ''}</div>
+          <div style={{ fontSize: 14, marginBottom: 6 }}>Dealer <b>{nameOf(linked.dealer)}</b>, next up is hand #{linked.handNumber}.</div>
+          <div style={{ fontSize: 14 }}>Dealt in, in play order: {linked.order.map(nameOf).join(', ')}{linked.sitOuts.length ? ` · sitting out: ${linked.sitOuts.map(nameOf).join(', ')}` : ''}</div>
+          <div style={{ fontSize: 12, color: 'var(--text-muted)', marginTop: 6 }}>Scored hands go straight into that game's ledger. Change players or the dealer there.</div>
+        </div>
+        <button className="btn btn-primary btn-lg" onClick={onStart} style={{ width: '100%' }}>Start camera</button>
+        <button className="btn btn-sm btn-ghost" onClick={onUnlink}>Use my own seats instead</button>
+      </div>
+    )
+  }
   return (
     <div style={page}>
       <Header />
+      {canRelink && <button className="btn btn-sm" onClick={onRelink}>Link to the practice game again</button>}
+      <div style={{ fontSize: 13, color: 'var(--text-muted)' }}>Tip: start a game in the practice app's Game Night and this page picks up the players by itself.</div>
       <div style={card}>
         <div style={h2}>1. Seats, clockwise round the table</div>
         <div style={{ fontSize: 13, color: 'var(--text-muted)', marginBottom: 8 }}>5 to 7 players. Tap 🍆 to set the dealer.</div>
@@ -124,7 +153,7 @@ function Setup({ roster, seats, setSeats, names, setNames, dealerIdx, setDealerI
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, practice, onBack, onScored }) {
+function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, practice, linked, linkStale, onBack, onScored }) {
   const videoRef = useRef(null), canvasRef = useRef(null), streamRef = useRef(null)
   const trackerRef = useRef(null), detectorRef = useRef(null)
   const recorderRef = useRef(null), chunksRef = useRef([])
@@ -148,6 +177,8 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const [calib, setCalib] = useState(null)              // { i, angles } while calibrating
   const [cloud, setCloud] = useState({ busy: false, note: '' })
   const [bury, setBury] = useState(null)
+  const [send, setSend] = useState({ busy: false, error: '', done: '' })
+  const [resetN, setResetN] = useState(0)
   handRef.current = hand
   const calibRef = useRef(calib); calibRef.current = calib
 
@@ -163,7 +194,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   useEffect(() => {
     setHand(newHand({ order })); setBury(null); setFlag(null); setSuggest([]); setGuess(null); setJackAnswer(null)
     watcherRef.current.reset()
-  }, [orderKey, practice.length]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [orderKey, practice.length, resetN]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Refresh the picker guess until the first card is played
   useEffect(() => {
@@ -373,17 +404,30 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const jackPick = jq ? (jackAnswer ?? autoJack(withPicker, bury)) : null   // house rule, one tap to change
   const settled = jq ? resolveJack(withPicker, jackPick) : withPicker
 
-  const finish = () => {
+  // Linked: score with the game's sit-outs and doublers, exactly as + Log Hand would
+  const scoreFor = r => linked
+    ? calculateHandScores({ ...r, doublerCount: linked.doublerCount, players: linked.players, dealerPid: linked.dealerPid, sitOutPids: linked.sitOuts })
+    : calculateHandScores({ ...r, players: order })
+
+  const finish = async () => {
     const r = handResult({ ...settled, bury })
-    const scores = calculateHandScores({ ...r, players: order })
-    onScored({ ...r, scores, players: order, dealer: seats[dealerIdx], at: new Date().toISOString() })
+    const scores = scoreFor(r)
+    if (!linked) {
+      onScored({ ...r, scores, players: order, dealer: seats[dealerIdx], at: new Date().toISOString() })
+      return
+    }
+    const { camera: _trickLog, ...core } = r
+    setSend({ busy: true, error: '', done: '' })
+    const reply = await sendHand({ id: crypto.randomUUID(), sessionId: linked.sessionId, hand: { ...core, doublerCount: linked.doublerCount, scores } })
+    if (reply.ok) { setSend({ busy: false, error: '', done: `Logged as hand #${reply.handNumber}` }); setResetN(n => n + 1) }
+    else setSend({ busy: false, error: reply.error ?? 'Not saved', done: '' })
   }
 
   const next = expectedPlayer(hand)
   const trick = currentTrick(hand)
   const partner = partnerOf(settled ?? withPicker)
   const result = over && bury?.length === 2 && picker && settled ? handResult({ ...settled, bury }) : null
-  const preview = result ? calculateHandScores({ ...result, players: order }) : null
+  const preview = result ? scoreFor(result) : null
 
   return (
     <div style={{ ...page, padding: 0, gap: 0 }}>
@@ -491,22 +535,27 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
                 {result && (
                   <>
                     <div style={{ fontSize: 14, marginBottom: 6 }}>
-                      Picker side <b>{result.pickerPoints}</b> ({getTierLabel(result)}){result.isLoner ? ' · alone' : ''}{result.smith ? ' · Smith' : ''} · ×{getMultiplier(result)}
+                      Picker side <b>{result.pickerPoints}</b> ({getTierLabel(result)}){result.isLoner ? ' · alone' : ''}{result.smith ? ' · Smith' : ''} · ×{getMultiplier({ ...result, doublerCount: linked?.doublerCount ?? 0 })}
                       <span style={{ color: 'var(--text-muted)' }}> (bury {sumPoints(bury)})</span>
                     </div>
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: 14 }}>
                       {order.map(p => <span key={p}>{nameOf(p)} <b style={{ color: preview[p] >= 0 ? 'var(--success)' : 'var(--danger)' }}>{preview[p] > 0 ? '+' : ''}{preview[p]}</b></span>)}
                     </div>
-                    <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '6px 0' }}>Cracks, blitzes and doublers aren't read yet; this saves to the practice scoreboard only.</div>
-                    <button className="btn btn-primary" style={{ width: '100%' }}
-                      onClick={finish}>Save to practice scoreboard &amp; next hand</button>
+                    <div style={{ fontSize: 12, color: 'var(--text-muted)', margin: '6px 0' }}>
+                      {linked ? 'Cracks and blitzes aren’t read yet; fix them in the ledger if needed.' : 'Cracks, blitzes and doublers aren’t read yet; this saves to the practice scoreboard only.'}
+                    </div>
+                    {send.error && <div style={{ fontSize: 13, color: 'var(--danger)', marginBottom: 6 }}>Not logged: {send.error}</div>}
+                    <button className="btn btn-primary" style={{ width: '100%' }} disabled={send.busy}
+                      onClick={finish}>{send.busy ? 'Logging…' : linked ? 'Log this hand in the game & next hand' : 'Save to practice scoreboard & next hand'}</button>
                   </>
                 )}
               </div>
             )}
         </>
+        {send.done && <div style={{ fontSize: 13, color: 'var(--success)' }}>✓ {send.done} in the practice game.</div>}
+        {linked && linkStale && <div style={{ fontSize: 13, color: 'var(--warning)' }}>Not hearing from the practice game. Is Game Night still open?</div>}
         <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
-          Practice mode: {practice.length} {practice.length === 1 ? "hand" : "hands"} saved on this phone. Nothing goes to the real scoreboard. Live view for another screen: <a href="/cam?watch" style={{ color: 'var(--primary)' }}>/cam?watch</a>
+          {linked ? 'Linked to the practice game. ' : ''}Practice mode: {practice.length} {practice.length === 1 ? "hand" : "hands"} saved on this phone. Nothing goes to the real scoreboard. Live view for another screen: <a href="/cam?watch" style={{ color: 'var(--primary)' }}>/cam?watch</a>
         </div>
       </div>
     </div>

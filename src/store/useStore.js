@@ -1,6 +1,6 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { getDisplayName as computeDisplayName } from '../utils/displayName'
-import { supabase, hasSupabase } from '../supabase'
+import { supabase, hasSupabase, PRACTICE } from '../supabase'
 import * as db from '../db'
 import { nextActiveDealerIndex, ensureActiveDealer, deriveDealerIndex, getSitOuts } from '../utils/dealer'
 import { handParticipants, sitOutsOf, isPickHand } from '../utils/hands'
@@ -416,6 +416,23 @@ export function useStore() {
     }
 
     loadAndSync()
+  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── PRACTICE copy: real player names, read-only; games stay on this device ──
+  useEffect(() => {
+    if (!PRACTICE || !supabase) return
+    supabase.from('players_public').select('id, first_name, last_name, photo').then(({ data, error }) => {
+      if (error || !data?.length) return
+      const real = data.map(r => ({ id: r.id, firstName: r.first_name || '', lastName: r.last_name || '',
+        phone: '', email: '', venmo: '', photo: r.photo || null }))
+      const realIds = new Set(real.map(p => p.id))
+      update(s => {
+        const used = new Set(s.sessions.flatMap(x => x.players ?? []))
+        // keep local-only players that a practice game uses; drop the built-in samples
+        const extra = s.players.filter(p => !realIds.has(p.id) && used.has(p.id))
+        return { ...s, players: [...real, ...extra] }
+      })
+    })
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // ── Real-time subscription (hands table) ─────────────────────────────────

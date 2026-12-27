@@ -92,3 +92,54 @@ export function watchState(onState) {
   const ch = supabase.channel(STATE).on('broadcast', { event: 'state' }, ({ payload }) => onState(payload)).subscribe()
   return () => { supabase.removeChannel(ch) }
 }
+
+// ── Game link (practice copy): Game Night ⇄ camera phone ─────────────────────
+const GAME = 'shed-cam-game'
+
+/** Game Night side: announce the open game every 3 s. Returns stop(). */
+export function sendGame(getGame) {
+  if (!supabase) return () => {}
+  const ch = supabase.channel(GAME + '-out', { config: { broadcast: { self: false } } })
+  const tick = () => { const g = getGame(); if (g) ch.send({ type: 'broadcast', event: 'game', payload: { ...g, at: Date.now() } }) }
+  ch.subscribe(st => { if (st === 'SUBSCRIBED') tick() })
+  const id = setInterval(tick, 3000)
+  return () => { clearInterval(id); supabase.removeChannel(ch) }
+}
+
+/** Camera side: hear about the open game. Returns stop(). */
+export function watchGame(onGame) {
+  if (!supabase) return () => {}
+  const ch = supabase.channel(GAME + '-out').on('broadcast', { event: 'game' }, ({ payload }) => onGame(payload)).subscribe()
+  return () => { supabase.removeChannel(ch) }
+}
+
+/** Game Night side: take hands from the camera. handler(msg) → { ok, error? }. Returns stop(). */
+export function watchHands(handler) {
+  if (!supabase) return () => {}
+  const seen = new Map()   // id → reply, so a resend doesn't log the hand twice
+  const ch = supabase.channel(GAME + '-hands', { config: { broadcast: { self: false } } })
+  ch.on('broadcast', { event: 'hand' }, async ({ payload }) => {
+    if (!seen.has(payload.id)) seen.set(payload.id, handler(payload))
+    const reply = await seen.get(payload.id)
+    if (!reply.ok) seen.delete(payload.id)
+    ch.send({ type: 'broadcast', event: 'ack', payload: { id: payload.id, ...reply } })
+  }).subscribe()
+  return () => { supabase.removeChannel(ch) }
+}
+
+/** Camera side: send a scored hand to Game Night; resolves with the reply or times out. */
+export function sendHand(msg, timeoutMs = 8000) {
+  if (!supabase) return Promise.resolve({ ok: false, error: 'Not connected' })
+  return new Promise(resolve => {
+    const ch = supabase.channel(GAME + '-hands', { config: { broadcast: { self: false } } })
+    let done = false, resend = 0
+    const finish = r => { if (done) return; done = true; clearInterval(resend); clearTimeout(timer); supabase.removeChannel(ch); resolve(r) }
+    const timer = setTimeout(() => finish({ ok: false, error: 'Game Night didn’t answer. Is the practice app open on the game?' }), timeoutMs)
+    ch.on('broadcast', { event: 'ack' }, ({ payload }) => { if (payload.id === msg.id) finish(payload) })
+      .subscribe(st => {
+        if (st !== 'SUBSCRIBED') return
+        const send = () => ch.send({ type: 'broadcast', event: 'hand', payload: msg })
+        send(); resend = setInterval(send, 2500)
+      })
+  })
+}

@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react'
+import { PRACTICE } from './supabase'
 import { useStore } from './store/useStore'
 import RosterPage    from './pages/RosterPage'
 import GameNightPage from './pages/GameNightPage'
@@ -230,6 +231,14 @@ export default function App() {
           </div>
           <button className="btn btn-ghost btn-icon btn-sm" onClick={() => setBannerDismissed(true)}
             style={{ flexShrink: 0 }} title="Dismiss">✕</button>
+        </div>
+      )}
+
+      {PRACTICE && (
+        <div style={{ margin: '8px 12px 0', alignSelf: 'center', maxWidth: 720, width: 'calc(100% - 24px)', textAlign: 'center',
+          background: 'rgba(245,158,11,0.12)', border: '1px solid var(--warning)', borderRadius: 'var(--radius)',
+          padding: '6px 10px', fontSize: 12, color: 'var(--warning)', fontWeight: 700 }}>
+          PRACTICE COPY · games here stay on this device and never reach the real app
         </div>
       )}
 

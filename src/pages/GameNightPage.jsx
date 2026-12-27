@@ -10,8 +10,9 @@ import InGameStats, { computeStreaks, streakStyle } from '../components/InGameSt
 import Avatar from '../components/Avatar'
 import DealerButton from '../components/DealerButton'
 import { exportData } from '../utils/backup'
-// EXPERIMENTAL: view-only camera window (loaded on demand)
-const CameraCorner = lazy(() => import('../camera/CameraCorner'))
+import { PRACTICE } from '../supabase'
+// EXPERIMENTAL, practice copy only: live camera panel (loaded on demand)
+const CameraPanel = lazy(() => import('../camera/CameraPanel'))
 import { nightKey } from '../lib/analytics'
 import { handParticipants, pendingDoublers, isLeaster, isPass, displayNumbers, dealtCount } from '../utils/hands'
 import { getSitOuts, nextActiveDealerIndex } from '../utils/dealer'
@@ -176,6 +177,18 @@ function ActiveGameView({ session, players: allRosterPlayers, getPlayer, getDisp
   // activePlayers is ONLY for the new-hand entry form (picker/partner dropdowns).
   // The scoreboard and hand history always iterate sessionPlayers for stable column order.
   const activePlayers = activeSeatOrder.filter(p => !sitOuts.includes(p))
+
+  // Practice copy: what the camera phone needs to score the next hand
+  const camGame = PRACTICE ? (() => {
+    const di = activeSeatOrder.indexOf(currentDealer)
+    const order = activeSeatOrder.map((_, i) => activeSeatOrder[(di + 1 + i) % activeSeatOrder.length]).filter(p => !sitOuts.includes(p))
+    return {
+      sessionId: session.id, order, players: [...activePlayers, ...sitOuts], dealer: currentDealer,
+      dealerPid, sitOuts, handNumber: dealtCount(hands) + 1,
+      doublerCount: Math.min(4, ((session.lastRoundRemaining ?? 0) > 0 ? 1 : 0) + pendingDoublers(hands)),
+      names: Object.fromEntries([...activePlayers, ...sitOuts].map(p => [p, getDisplayName(p)])),
+    }
+  })() : null
 
   // "+ Past Hand": the sit-outs for a hand inserted after hand #n — the next
   // dealer after whoever dealt hand #n, or tonight's current pair at the end
@@ -372,6 +385,12 @@ function ActiveGameView({ session, players: allRosterPlayers, getPlayer, getDisp
           />
         </div>
       ) : (
+        <>
+        {PRACTICE && (
+          <Suspense fallback={null}>
+            <CameraPanel game={camGame} onHand={hand => addHand(session.id, hand)} />
+          </Suspense>
+        )}
         <div className="card" style={{ marginTop: 16, padding: 0, overflow: 'hidden' }}>
           <Scoreboard
             players={sessionPlayers}
@@ -390,6 +409,7 @@ function ActiveGameView({ session, players: allRosterPlayers, getPlayer, getDisp
             onDeleteHand={(handId) => deleteHand(session.id, handId).catch(() => {})}
           />
         </div>
+        </>
       )}
     </div>
   )
@@ -459,7 +479,6 @@ function ActiveGameView({ session, players: allRosterPlayers, getPlayer, getDisp
             style={{ position: 'fixed', bottom: 24, right: 24, borderRadius: 32, boxShadow: '0 4px 20px rgba(99,102,241,0.45)', paddingLeft: 20, paddingRight: 20, zIndex: 100 }}>
             + Log Hand
           </button>
-          <Suspense fallback={null}><CameraCorner /></Suspense>
         </>
       )}
 
@@ -806,8 +825,6 @@ export default function GameNightPage({
 
   return (
     <div style={{ maxWidth: 560, margin: '0 auto', padding: '24px 16px' }}>
-      {/* EXPERIMENTAL camera window, also with no game running (for practice rounds) */}
-      <Suspense fallback={null}><CameraCorner noGame /></Suspense>
 
       {/* Post-session backup prompt */}
       {backupSession && (

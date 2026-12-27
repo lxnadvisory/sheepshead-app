@@ -4,8 +4,13 @@ import react from '@vitejs/plugin-react'
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '')
 
+  // Vercel preview builds are a PRACTICE copy (see src/supabase.js). Set
+  // VITE_PRACTICE=1 or 0 to force it either way.
+  const practice = process.env.VITE_PRACTICE ?? env.VITE_PRACTICE ?? (process.env.VERCEL_ENV === 'preview' ? '1' : '0')
+
   return {
     plugins: [react()],
+    define: { 'import.meta.env.VITE_PRACTICE': JSON.stringify(practice) },
     server: {
       host: true,   // expose to LAN
       proxy: {

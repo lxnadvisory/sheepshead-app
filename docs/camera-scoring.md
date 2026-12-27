@@ -56,3 +56,15 @@ Not read yet: cracks, re-cracks, blitzes, doublers, last-round ×2, leasters.
 ## Before it touches the real game (needs Jake's OK)
 A "Send to Log Hand" step that opens the existing Log Hand form pre-filled
 (picker, partner, points, Shed Clean, Smith) for a human to confirm.
+
+## Practice copy (Vercel previews)
+Preview builds set `VITE_PRACTICE=1` (`vite.config.js`). Then `src/supabase.js`
+hands out a read-only client (selects and live broadcast only; every insert,
+update, delete and rpc is refused) and the scoring store runs on this device's
+storage, seeded with the real player names. A banner says so on every page.
+Production builds are unchanged.
+
+In the practice copy, Game Night shows the live camera under the score totals
+(`CameraPanel.jsx`), tells `/cam` who's dealt in, who deals and the doublers,
+and logs each hand the camera scores into that game through the normal
+`addHand` (same checks as + Log Hand).

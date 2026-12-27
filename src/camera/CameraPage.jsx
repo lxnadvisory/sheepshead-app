@@ -29,6 +29,7 @@ const STABLE_RUNS = 3          // detector must see a new card this many runs in
 const AUTO_SCORE = 0.6         // auto-accept a corrected read above this
 const CLAUDE_SURE = 0.8        // auto-play a Claude read at or above this confidence
 const MAX_READS = 70           // automatic Claude reads per hand, at most
+const WHITE_GAIN = 0.004       // share of the middle that must turn card-face white before a photo
 const load = () => { try { return JSON.parse(localStorage.getItem(STORE)) ?? {} } catch { return {} } }
 
 export default function CameraPage() {
@@ -224,6 +225,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const [exCount, setExCount] = useState(0)
   const autoRef = useRef(auto); autoRef.current = auto
   const guessRef = useRef(guess); guessRef.current = guess
+  const whiteBaseRef = useRef(1), whiteNowRef = useRef(0)
   const [autoStatus, setAutoStatus] = useState('')
   const autoStatusRef = useRef('')
   const showAuto = v => { if (autoStatusRef.current !== v) { autoStatusRef.current = v; setAutoStatus(v) } }
@@ -341,10 +343,16 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
             const mw = motionRef.current ?? (motionRef.current = createMotionWatch())
             const m = mw.step(v, performance.now()), now = performance.now()
             const arm = lastArmRef.current, armAway = !arm || now - arm.t > SETTLE_MS
-            const hh = handRef.current, needPicker = !hh.picker && !guessRef.current?.strong && !seenCards(hh).length
-            showAuto(!autoRef.current ? 'off' : isHandOver(hh) ? 'over' : cloudBusyRef.current ? 'reading' : needPicker ? 'picker'
-              : m.moving ? 'moving' : !armAway ? 'arm' : m.pending ? 'settling' : 'watching')
-            if (autoRef.current && !detectorRef.current && m.pending && !m.moving && now - m.lastMove > SETTLE_MS && armAway
+            const hh = handRef.current
+            // Only spend a photo when more white card face shows than at the last photo (a card landed face up).
+            // Face-down dealing and the blind don't add white, so they cost nothing. The baseline drops when a trick is swept.
+            if (!m.moving) whiteBaseRef.current = Math.min(whiteBaseRef.current, m.white)
+            whiteNowRef.current = m.white
+            const newFace = m.white - whiteBaseRef.current > WHITE_GAIN
+            const overdue = seenCards(hh).length > 0 && now - lastReadRef.current > 20000   // safety net if the white check misses
+            showAuto(!autoRef.current ? 'off' : isHandOver(hh) ? 'over' : cloudBusyRef.current ? 'reading'
+              : m.moving ? 'moving' : !armAway ? 'arm' : m.pending && (newFace || overdue) ? 'settling' : 'watching')
+            if (autoRef.current && !detectorRef.current && m.pending && (newFace || overdue) && !m.moving && now - m.lastMove > SETTLE_MS && armAway
               && now - lastReadRef.current > 1200 && !cloudBusyRef.current) readCardsRef.current?.('auto')
           }
           // card model, ~3×/s
@@ -463,8 +471,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
     const v = videoRef.current, h = handRef.current
     if (!v?.videoWidth || cloudBusyRef.current || isHandOver(h) || !expectedPlayer(h)) return
     motionRef.current?.consumed(); lastReadRef.current = performance.now()
-    // During the deal and the pick nothing is face up, so automatic reads wait until a picker is known
-    if (kind === 'auto' && !h.picker && !guessRef.current?.strong && !seenCards(h).length) return
+    whiteBaseRef.current = whiteNowRef.current
     if (kind === 'auto' && readsRef.current >= MAX_READS) { setCloud({ busy: false, note: `Paused automatic reads after ${MAX_READS} this hand. Tap ☁ Read now if needed.` }); return }
     readsRef.current++; cloudBusyRef.current = true
     setCloud(c => ({ ...c, busy: true }))

@@ -5,11 +5,12 @@
 // 3. Keep every photo with the card the table settled on, so a local model can be
 //    trained from real nights later. Examples stay on this phone (IndexedDB) until exported.
 
-const SIDE = 40                 // motion grid (pixels per side)
+const SIDE = 64                 // motion grid (pixels per side)
 const MOVE = 10                 // mean grey-level change that counts as movement
 export const SETTLE_MS = 700    // stillness needed after movement before a read
 
-/** Movement in the centre square of the video. step() ~8×/s; returns { moving, lastMove, pending }. */
+/** Movement in the centre square of the video, and how much of it looks like white card faces.
+ *  step() ~8×/s; returns { moving, lastMove, pending, white }. */
 export function createMotionWatch() {
   const c = document.createElement('canvas'); c.width = c.height = SIDE
   const g = c.getContext('2d', { willReadFrequently: true })
@@ -20,13 +21,20 @@ export function createMotionWatch() {
       g.drawImage(video, (vw - s) / 2, (vh - s) / 2, s, s, 0, 0, SIDE, SIDE)
       const d = g.getImageData(0, 0, SIDE, SIDE).data
       const grey = new Uint8Array(SIDE * SIDE)
-      for (let i = 0; i < grey.length; i++) grey[i] = (d[i * 4] * 3 + d[i * 4 + 1] * 6 + d[i * 4 + 2]) / 10
+      let white = 0
+      for (let i = 0; i < grey.length; i++) {
+        const R = d[i * 4], G = d[i * 4 + 1], B = d[i * 4 + 2]
+        grey[i] = (R * 3 + G * 6 + B) / 10
+        // card faces are bright and nearly colourless; card backs and the table aren't
+        if (R > 165 && G > 165 && B > 165 && Math.max(R, G, B) - Math.min(R, G, B) < 45) white++
+      }
+      white /= grey.length
       let diff = 0
       if (prev) { for (let i = 0; i < grey.length; i++) diff += Math.abs(grey[i] - prev[i]); diff /= grey.length }
       prev = grey
       const moving = diff > MOVE
       if (moving) { lastMove = now; pending = true }
-      return { moving, lastMove, pending, diff }
+      return { moving, lastMove, pending, diff, white }
     },
     /** Call after a read so the next one waits for new movement. */
     consumed() { pending = false },

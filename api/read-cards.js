@@ -36,6 +36,8 @@ const SCHEMA = {
 }
 
 export default async function handler(req, res) {
+  // GET: is Claude set up? (no AI call, costs nothing)
+  if (req.method === 'GET') { const ai = client(req.query?.tier); return res.status(200).json({ ready: !!ai, model: ai?.model ?? null, via: process.env.ANTHROPIC_API_KEY ? 'key' : ai ? 'gateway' : null }) }
   if (req.method !== 'POST') return res.status(405).json({ error: 'Method not allowed' })
   const image = req.body?.image
   if (typeof image !== 'string' || !image.length || image.length > MAX_BYTES) return res.status(400).json({ error: 'Send one JPEG under 1 MB' })

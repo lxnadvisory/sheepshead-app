@@ -198,6 +198,9 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const mixRef = useRef(null), mixStreamRef = useRef(null), publisherRef = useRef(null)
   const [aspect, setAspect] = useState('16 / 9')
   const [screens, setScreens] = useState(0)           // other screens showing this camera
+  const screensRef = useRef(0); screensRef.current = screens
+  const [saver, setSaver] = useState(false)           // black screen: much cooler, saves battery
+  const saverRef = useRef(false); saverRef.current = saver
 
   const [status, setStatus] = useState({ cam: 'starting', hands: 'loading', cards: 'loading' })
   const [hand, setHand] = useState(() => newHand({ order }))
@@ -294,7 +297,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
   // Camera + models
   useEffect(() => {
-    let stop = false, raf = 0, lastDet = 0, lastMotion = 0
+    let stop = false, raf = 0, lastDet = 0, lastMotion = 0, lastTick = 0
     ;(async () => {
       try {
         await openCamera(lens)
@@ -313,8 +316,11 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
       const loop = async ts => {
         if (stop) return
         const v = videoRef.current, c = canvasRef.current
+        // Cool + battery: work ~10×/s (5×/s in saver mode), not every screen refresh
+        if (ts - lastTick < (saverRef.current ? 200 : 100)) { raf = requestAnimationFrame(loop); return }
+        lastTick = ts
         if (v?.videoWidth && c) {
-          c.width = v.clientWidth; c.height = v.clientHeight
+          if (c.width !== v.clientWidth || c.height !== v.clientHeight) { c.width = v.clientWidth || 640; c.height = v.clientHeight || 360 }
           const g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height)
           // centre zone
           g.strokeStyle = 'rgba(255,255,255,0.25)'; g.setLineDash([6, 6]); g.beginPath()
@@ -370,17 +376,20 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
             }
             onDetections(found)
           }
-          // Composite video + overlay for other screens (~960px wide)
+          // Composite video + overlay for other screens (~800px wide), only while one is watching
           let mix = mixRef.current
           if (!mix) {
             mix = mixRef.current = document.createElement('canvas')
-            mix.width = 960; mix.height = Math.round(960 * v.videoHeight / v.videoWidth)
-            mixStreamRef.current = mix.captureStream?.(15) ?? null
+            mix.width = 800; mix.height = Math.round(800 * v.videoHeight / v.videoWidth)
+            mixStreamRef.current = mix.captureStream?.(10) ?? null
             publisherRef.current?.refresh()
           }
-          const m = mix.getContext('2d')
-          m.drawImage(v, 0, 0, mix.width, mix.height)
-          m.drawImage(c, 0, 0, mix.width, mix.height)
+          if (screensRef.current > 0 || !mix.drawn) {
+            const m = mix.getContext('2d')
+            m.drawImage(v, 0, 0, mix.width, mix.height)
+            m.drawImage(c, 0, 0, mix.width, mix.height)
+            mix.drawn = true
+          }
         }
         raf = requestAnimationFrame(loop)
       }
@@ -399,8 +408,8 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   async function openCamera(deviceId) {
     streamRef.current?.getTracks().forEach(t => t.stop())
     const video = deviceId
-      ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 } }
-      : { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }
+      ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 15, max: 20 } }
+      : { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 15, max: 20 } }
     const stream = await navigator.mediaDevices.getUserMedia({ video, audio: false })
     streamRef.current = stream
     videoRef.current.srcObject = stream
@@ -618,6 +627,15 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
   return (
     <div style={{ ...page, padding: 0, gap: 0 }}>
+      {saver && (
+        <div onClick={() => setSaver(false)} style={{ position: 'fixed', inset: 0, zIndex: 50, background: '#000', color: '#555', display: 'flex',
+          flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, fontSize: 15, textAlign: 'center', padding: 20 }}>
+          <div>🔋 Saver on: still watching and reading cards</div>
+          <div style={{ fontSize: 13 }}>{next ? `Next: ${nameOf(next)} · trick ${hand.tricks.length} of 6` : over ? 'Hand over: tap to confirm the bury' : ''}</div>
+          <div style={{ fontSize: 13 }}>{cost.reads} reads today · ${cost.usd.toFixed(2)}</div>
+          <div style={{ fontSize: 12, marginTop: 12 }}>Tap anywhere to wake</div>
+        </div>
+      )}
       <div style={{ position: 'relative', background: '#000', aspectRatio: aspect, margin: '0 auto',
         // keep the box exactly the camera's shape, so the overlay (and what other screens see) isn't squashed
         width: `min(100%, calc(58vh * ${aspect.replace(' / ', ' / ')}))` }}>
@@ -637,6 +655,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
           <button className={`btn btn-sm ${recording ? 'btn-danger' : ''}`} onClick={toggleRecord} disabled={status.cam !== 'on'}>{recording ? '■ Stop recording' : '● Record'}</button>
           {videoUrl && <a className="btn btn-sm btn-success" href={videoUrl.url} download={`shed-${new Date().toISOString().slice(0, 16).replace(':', '')}.${videoUrl.ext}`}>⬇ Save video</a>}
           <button className="btn btn-sm" onClick={() => setCalib({ i: 0, angles: {}, since: performance.now() + 1000 })} disabled={status.hands !== 'on'}>✋ Calibrate seats{seatAngles ? ' ✓' : ''}</button>
+          <button className="btn btn-sm" onClick={() => setSaver(true)}>🔋 Saver</button>
           <button className="btn btn-sm" onClick={() => readCards('manual')} disabled={cloud.busy || over}>{cloud.busy ? 'Reading…' : '☁ Read now'}</button>
         </div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>

@@ -18,11 +18,11 @@
 alter table public.ss_members add column if not exists intro_sent_at timestamptz;
 
 insert into public.ss_settings(key, value) values
-  ('intro_text', to_jsonb($t$Hi, this is the Shed, the scheduler for Jake's sheepshead group. Save this number!
+  ('intro_text', to_jsonb($t$Hey {name}, I'm The Mench. I run the invites for Sheepshead at the Shed. Save this number!
 
 GAMES: When a game is set, I'll text you. Reply Y if you're in, N if you're out, M for maybe.
 
-WANT TO PLAY? Text me a day and time and I'll ask your usual crew.
+WANT TO PLAY? Text me a day, a time and who you want, and I'll ask them.
 
 QUESTIONS: Ask "who's in?" or "who's won the most this year?" anytime.
 
@@ -97,7 +97,7 @@ declare
 begin
   select * into m from public.ss_members where id = p_member;
   if not found or not m.active or m.sms_status = 'opted_out' or public.ss_member_phone(m.id) is null then return false; end if;
-  perform public.ss_queue(m.id, 'intro', coalesce(nullif(trim(p_body), ''), public.ss_setting('intro_text') #>> '{}'));
+  perform public.ss_queue(m.id, 'intro', replace(coalesce(nullif(trim(p_body), ''), public.ss_setting('intro_text') #>> '{}'), '{name}', m.name));
   perform public.ss_queue(m.id, 'intro', 'Your own link, with games, your circle and what you owe: ' || public.ss_link(m.id));
   if live then update public.ss_members set intro_sent_at = now() where id = m.id; end if;
   return true;
@@ -383,7 +383,7 @@ begin
 
   if mid is null then
     return jsonb_build_object('inbox_id', inbox_id, 'member_id', null, 'handled', true,
-      'reply', 'This is the Shed sheepshead number. We don''t have your number yet. Sign up at lxnadvisory.com/shed/join');
+      'reply', 'This is The Mench, the texting number for Sheepshead at the Shed. We don''t have your number yet. Sign up at lxnadvisory.com/shed/join');
   end if;
 
   -- was the last game-or-money text to this person about paying?

@@ -280,7 +280,7 @@ function Intro({ state, reload }) {
   return (
     <>
       <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-        The first text people get from the Shed number. A second text follows with their own link.
+        The first text people get from The Mench (the Shed's texting number). {'{name}'} becomes each person's name. A second text follows with their own link.
         Each person gets it once. {live ? '' : 'Texting is in test mode, so nothing actually goes out yet.'}
       </div>
       <Field label="Intro text">

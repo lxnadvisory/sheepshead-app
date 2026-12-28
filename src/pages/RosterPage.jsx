@@ -1,3 +1,4 @@
+import { TEXT_CONSENT, recordTextConsent } from '../db'
 import { useState, useRef } from 'react'
 import Avatar from '../components/Avatar'
 import { getFullName } from '../utils/displayName'
@@ -33,6 +34,20 @@ function cropToSquare(file, size = 256) {
   })
 }
 
+function TextConsent({ checked, onChange }) {
+  return (
+    <label style={{ gridColumn: '1 / -1', display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12, lineHeight: 1.4, color: 'var(--text-muted)', fontWeight: 400, cursor: 'pointer' }}>
+      <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} style={{ width: 18, height: 18, marginTop: 1, flex: 'none' }} />
+      <span>
+        <b style={{ color: 'var(--text)' }}>Text me about games (optional).</b> {TEXT_CONSENT}{' '}
+        <a href="https://lxnadvisory.com/terms" target="_blank" rel="noreferrer">Terms</a> · <a href="https://lxnadvisory.com/privacy" target="_blank" rel="noreferrer">Privacy</a>
+      </span>
+    </label>
+  )
+}
+
+const saveConsent = (name, phone) => recordTextConsent(name, phone).catch(e => console.error('[consent]', e))
+
 function PlayerRow({ player, onUpdate, onRemove }) {
   const [editing,   setEditing]   = useState(false)
   const [firstName, setFirstName] = useState(player.firstName ?? player.name ?? '')
@@ -40,7 +55,9 @@ function PlayerRow({ player, onUpdate, onRemove }) {
   const [venmo,     setVenmo]     = useState(player.venmo     ?? '')
   const [phone,     setPhone]     = useState(player.phone     ?? '')
   const [email,     setEmail]     = useState(player.email     ?? '')
+  const [consent,   setConsent]   = useState(false)
   const fileRef = useRef(null)
+  const newPhone = phone.trim() && phone.trim() !== (player.phone ?? '').trim()
 
   const save = () => {
     if (!firstName.trim()) return
@@ -48,6 +65,8 @@ function PlayerRow({ player, onUpdate, onRemove }) {
       firstName: firstName.trim(), lastName: lastName.trim(),
       venmo: venmo.trim(), phone: phone.trim(), email: email.trim(),
     })
+    if (newPhone && consent) saveConsent([firstName.trim(), lastName.trim()].filter(Boolean).join(' '), phone.trim())
+    setConsent(false)
     setEditing(false)
   }
 
@@ -100,6 +119,7 @@ function PlayerRow({ player, onUpdate, onRemove }) {
           <div><label>Venmo</label><input      value={venmo}     onChange={e => setVenmo(e.target.value)}     placeholder="@handle"  onKeyDown={e => e.key === 'Enter' && save()} /></div>
           <div><label>Phone</label><input      value={phone}     onChange={e => setPhone(e.target.value)}     placeholder="optional" onKeyDown={e => e.key === 'Enter' && save()} /></div>
           <div style={{ gridColumn: '1 / -1' }}><label>Email</label><input value={email} onChange={e => setEmail(e.target.value)} placeholder="optional" onKeyDown={e => e.key === 'Enter' && save()} /></div>
+          {newPhone && <TextConsent checked={consent} onChange={setConsent} />}
         </div>
 
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
@@ -156,6 +176,7 @@ export default function RosterPage({ players, addPlayer, updatePlayer, removePla
   const [venmo,     setVenmo]     = useState('')
   const [phone,     setPhone]     = useState('')
   const [email,     setEmail]     = useState('')
+  const [consent,   setConsent]   = useState(false)
 
   const [q, setQ] = useState('')
   const [onlyMissing, setOnlyMissing] = useState(false)
@@ -169,7 +190,8 @@ export default function RosterPage({ players, addPlayer, updatePlayer, removePla
   const handleAdd = () => {
     if (!firstName.trim()) return
     addPlayer({ firstName, lastName, venmo, phone, email })
-    setFirstName(''); setLastName(''); setVenmo(''); setPhone(''); setEmail('')
+    if (phone.trim() && consent) saveConsent([firstName.trim(), lastName.trim()].filter(Boolean).join(' '), phone.trim())
+    setFirstName(''); setLastName(''); setVenmo(''); setPhone(''); setEmail(''); setConsent(false)
     setShowAdd(false)
   }
 
@@ -194,6 +216,7 @@ export default function RosterPage({ players, addPlayer, updatePlayer, removePla
             <div><label>Venmo Handle</label><input value={venmo}   onChange={e => setVenmo(e.target.value)}     placeholder="e.g. Jake-Carey" onKeyDown={e => e.key === 'Enter' && handleAdd()} /></div>
             <div><label>Phone</label><input        value={phone}   onChange={e => setPhone(e.target.value)}     placeholder="optional" onKeyDown={e => e.key === 'Enter' && handleAdd()} /></div>
             <div style={{ gridColumn: '1 / -1' }}><label>Email</label><input value={email} onChange={e => setEmail(e.target.value)} placeholder="optional" onKeyDown={e => e.key === 'Enter' && handleAdd()} /></div>
+            {phone.trim() && <TextConsent checked={consent} onChange={setConsent} />}
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
             <button className="btn btn-primary" onClick={handleAdd} disabled={!firstName.trim()}>Add player</button>

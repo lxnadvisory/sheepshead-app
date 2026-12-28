@@ -615,12 +615,11 @@ export async function getHandsBySession(sessionId, seatOrder) {
 export const TEXT_CONSENT =
   'I agree to receive recurring automated text messages from LXN Advisory LLC about The Shed Sheepshead group game scheduling, including invitations, RSVP requests, reminders and changes, at the mobile number provided. Consent is not a condition of any purchase. Message frequency varies. Msg & data rates may apply. Reply HELP for help and STOP to opt out at any time.'
 
-export async function recordTextConsent(name, phone) {
-  const { error } = await supabase.from('sms_optins').insert({
-    program: 'shed', name, phone, consent_text: TEXT_CONSENT,
-    source_url: typeof window !== 'undefined' ? window.location.origin + '/players' : 'app',
-    user_agent: typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 300) : null,
-    status: 'active',
+export async function signupTexting(playerId, yes) {
+  const { data, error } = await supabase.rpc('ss_signup_texting', {
+    p_player: playerId, p_yes: yes, p_consent: yes ? TEXT_CONSENT : '',
+    p_url: typeof window !== 'undefined' ? window.location.origin + '/players' : 'app',
   })
   if (error) throw error
+  return data
 }

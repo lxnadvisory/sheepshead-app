@@ -1,4 +1,6 @@
-import { TEXT_CONSENT, recordTextConsent } from '../db'
+import { TEXT_CONSENT, signupTexting } from '../db'
+
+export const MENCH_NUMBER = '608-795-5522'
 import { useState, useRef } from 'react'
 import Avatar from '../components/Avatar'
 import { getFullName } from '../utils/displayName'
@@ -34,19 +36,33 @@ function cropToSquare(file, size = 256) {
   })
 }
 
-function TextConsent({ checked, onChange }) {
+function TextQuestion({ value, onChange }) {
   return (
-    <label style={{ gridColumn: '1 / -1', display: 'flex', gap: 8, alignItems: 'flex-start', fontSize: 12, lineHeight: 1.4, color: 'var(--text-muted)', fontWeight: 400, cursor: 'pointer' }}>
-      <input type="checkbox" checked={checked} onChange={e => onChange(e.target.checked)} style={{ width: 18, height: 18, marginTop: 1, flex: 'none' }} />
-      <span>
-        <b style={{ color: 'var(--text)' }}>Text me about games (optional).</b> {TEXT_CONSENT}{' '}
-        <a href="https://lxnadvisory.com/terms" target="_blank" rel="noreferrer">Terms</a> · <a href="https://lxnadvisory.com/privacy" target="_blank" rel="noreferrer">Privacy</a>
-      </span>
-    </label>
+    <div style={{ gridColumn: '1 / -1', background: 'var(--bg)', border: `1px solid ${value === null ? 'var(--accent)' : 'var(--border)'}`, borderRadius: 'var(--radius)', padding: 10 }}>
+      <div style={{ fontSize: 13, fontWeight: 700, marginBottom: 8 }}>Want game invites by text?</div>
+      <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+        <button type="button" className={`toggle-btn ${value === true ? 'active' : ''}`} style={{ flex: 1 }} onClick={() => onChange(true)}>Yes, text me</button>
+        <button type="button" className={`toggle-btn ${value === false ? 'active' : ''}`} style={{ flex: 1 }} onClick={() => onChange(false)}>No thanks</button>
+      </div>
+      {value === false
+        ? <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>No texts. Changed your mind? Text <b>START</b> to {MENCH_NUMBER}.</div>
+        : <div style={{ fontSize: 11, lineHeight: 1.4, color: 'var(--text-muted)' }}>
+            By tapping Yes: {TEXT_CONSENT}{' '}
+            <a href="https://lxnadvisory.com/terms" target="_blank" rel="noreferrer">Terms</a> · <a href="https://lxnadvisory.com/privacy" target="_blank" rel="noreferrer">Privacy</a>
+          </div>}
+    </div>
   )
 }
 
-const saveConsent = (name, phone) => recordTextConsent(name, phone).catch(e => console.error('[consent]', e))
+async function saveTextChoice(saved, id, yes) {
+  try {
+    await saved
+    for (let i = 0; i < 3; i++) {
+      try { return await signupTexting(id, yes) }
+      catch (e) { if (!/not saved yet/.test(e.message) || i === 2) throw e; await new Promise(r => setTimeout(r, 1500)) }
+    }
+  } catch (e) { console.error('[texting choice]', e) }
+}
 
 function PlayerRow({ player, onUpdate, onRemove }) {
   const [editing,   setEditing]   = useState(false)
@@ -55,9 +71,7 @@ function PlayerRow({ player, onUpdate, onRemove }) {
   const [venmo,     setVenmo]     = useState(player.venmo     ?? '')
   const [phone,     setPhone]     = useState(player.phone     ?? '')
   const [email,     setEmail]     = useState(player.email     ?? '')
-  const [consent,   setConsent]   = useState(false)
   const fileRef = useRef(null)
-  const newPhone = phone.trim() && phone.trim() !== (player.phone ?? '').trim()
 
   const save = () => {
     if (!firstName.trim()) return
@@ -65,8 +79,6 @@ function PlayerRow({ player, onUpdate, onRemove }) {
       firstName: firstName.trim(), lastName: lastName.trim(),
       venmo: venmo.trim(), phone: phone.trim(), email: email.trim(),
     })
-    if (newPhone && consent) saveConsent([firstName.trim(), lastName.trim()].filter(Boolean).join(' '), phone.trim())
-    setConsent(false)
     setEditing(false)
   }
 
@@ -119,7 +131,6 @@ function PlayerRow({ player, onUpdate, onRemove }) {
           <div><label>Venmo</label><input      value={venmo}     onChange={e => setVenmo(e.target.value)}     placeholder="@handle"  onKeyDown={e => e.key === 'Enter' && save()} /></div>
           <div><label>Phone</label><input      value={phone}     onChange={e => setPhone(e.target.value)}     placeholder="optional" onKeyDown={e => e.key === 'Enter' && save()} /></div>
           <div style={{ gridColumn: '1 / -1' }}><label>Email</label><input value={email} onChange={e => setEmail(e.target.value)} placeholder="optional" onKeyDown={e => e.key === 'Enter' && save()} /></div>
-          {newPhone && <TextConsent checked={consent} onChange={setConsent} />}
         </div>
 
         <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
@@ -176,7 +187,7 @@ export default function RosterPage({ players, addPlayer, updatePlayer, removePla
   const [venmo,     setVenmo]     = useState('')
   const [phone,     setPhone]     = useState('')
   const [email,     setEmail]     = useState('')
-  const [consent,   setConsent]   = useState(false)
+  const [textsOk,   setTextsOk]   = useState(null)
 
   const [q, setQ] = useState('')
   const [onlyMissing, setOnlyMissing] = useState(false)
@@ -187,11 +198,12 @@ export default function RosterPage({ players, addPlayer, updatePlayer, removePla
     .filter(p => !onlyMissing || isMissing(p))
     .filter(p => !q || [getFullName(p), p.name, p.venmo, p.phone, p.email].filter(Boolean).join(' ').toLowerCase().includes(q.toLowerCase()))
 
+  const canAdd = firstName.trim() && (!phone.trim() || textsOk !== null)
   const handleAdd = () => {
-    if (!firstName.trim()) return
-    addPlayer({ firstName, lastName, venmo, phone, email })
-    if (phone.trim() && consent) saveConsent([firstName.trim(), lastName.trim()].filter(Boolean).join(' '), phone.trim())
-    setFirstName(''); setLastName(''); setVenmo(''); setPhone(''); setEmail(''); setConsent(false)
+    if (!canAdd) return
+    const { id, saved } = addPlayer({ firstName, lastName, venmo, phone, email })
+    if (phone.trim()) saveTextChoice(saved, id, textsOk)
+    setFirstName(''); setLastName(''); setVenmo(''); setPhone(''); setEmail(''); setTextsOk(null)
     setShowAdd(false)
   }
 
@@ -216,10 +228,10 @@ export default function RosterPage({ players, addPlayer, updatePlayer, removePla
             <div><label>Venmo Handle</label><input value={venmo}   onChange={e => setVenmo(e.target.value)}     placeholder="e.g. Jake-Carey" onKeyDown={e => e.key === 'Enter' && handleAdd()} /></div>
             <div><label>Phone</label><input        value={phone}   onChange={e => setPhone(e.target.value)}     placeholder="optional" onKeyDown={e => e.key === 'Enter' && handleAdd()} /></div>
             <div style={{ gridColumn: '1 / -1' }}><label>Email</label><input value={email} onChange={e => setEmail(e.target.value)} placeholder="optional" onKeyDown={e => e.key === 'Enter' && handleAdd()} /></div>
-            {phone.trim() && <TextConsent checked={consent} onChange={setConsent} />}
+            {phone.trim() && <TextQuestion value={textsOk} onChange={setTextsOk} />}
           </div>
           <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
-            <button className="btn btn-primary" onClick={handleAdd} disabled={!firstName.trim()}>Add player</button>
+            <button className="btn btn-primary" onClick={handleAdd} disabled={!canAdd}>Add player</button>
           </div>
         </div>
       )}

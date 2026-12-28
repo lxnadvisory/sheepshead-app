@@ -517,7 +517,8 @@ export function useStore() {
       photo,
     }
     update(s => ({ ...s, players: [...s.players, player] }))
-    if (hasSupabase) db.savePlayer(player).catch(console.error)
+    const saved = hasSupabase ? db.savePlayer(player).catch(e => { console.error(e); throw e }) : Promise.resolve()
+    return { id, saved }
   }, [update])
 
   const updatePlayer = useCallback((id, changes) => {

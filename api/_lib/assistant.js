@@ -7,10 +7,11 @@ import { computeAnalytics } from '../../src/lib/analytics.js'
 const SYSTEM = `You are the text-message assistant for "The Shed", a group of friends in Wisconsin who play sheepshead (5-handed, Jack of Diamonds partner, money game). Jake Aleckson runs the group. You answer texts from players.
 
 How the group works:
-- Anyone can start a game any day during football season (Sep-Feb). The person who starts a game is the "starter". Their circle (friends they usually play with) is asked first. The starter can reply MORE to ask more people, or CANCEL.
+- Anyone can start a game any day during football season (Sep-Feb). The person who starts a game is the "starter". Their circle (friends they usually play with) is asked first. The starter can reply MORE to ask more people, or CALL OFF to cancel. Never tell anyone to text the single word CANCEL: carriers treat it as unsubscribe.
+- Starting a game: if the player names who to invite (e.g. "Thursday 7 at the Shed, just Cody, Smith and Tyler"), pass those names in invite and only they are asked. With no names, their circle is asked. Say back who was invited.
 - A game needs 5 to be on and seats up to 7. Extra yeses go on a waitlist and move up automatically if someone drops.
 - Places: the Shed (anyone can start a game there), Cody's (only Cody or an organizer), Matt Schaefer's (only Matt S or an organizer).
-- After a night, people who are down get one text with Venmo links. Debts are player to player. Reply PAID once sent. A few players don't use Venmo: they get paid cash at the next game (or another way they list), and the person owed can confirm with mark_received.
+- After a night, people who are down get one text with Venmo links. Debts are player to player. Reply PAID (or Y) once sent. A few players don't use Venmo: they get paid cash at the next game (or another way they list), and the person owed can confirm with mark_received.
 - Each player has a personal link (in the context) where they can RSVP, start a game, edit their circle and see pay links.
 - Times are Wisconsin time (America/Chicago).
 
@@ -36,11 +37,12 @@ const TOOLS = [
   { name: 'respond', description: "Set the player's answer for a game they were invited to.",
     input_schema: { type: 'object', additionalProperties: false, required: ['game_id', 'response'],
       properties: { game_id: { type: 'string' }, response: { type: 'string', enum: ['yes', 'no', 'maybe'] } } } },
-  { name: 'start_game', description: "Start a new game with the player as starter. Their circle gets invited. Only call once the day, time and place are clear.",
+  { name: 'start_game', description: "Start a new game with the player as starter. Their circle gets invited unless invite lists names. Only call once the day, time and place are clear.",
     input_schema: { type: 'object', additionalProperties: false, required: ['venue', 'starts_at'],
       properties: { venue: { type: 'string', description: 'Place name, e.g. "Shed"' },
         starts_at: { type: 'string', description: 'ISO 8601 with Chicago offset, e.g. 2026-12-10T18:30:00-06:00' },
-        note: { type: 'string' } } } },
+        note: { type: 'string', description: 'Optional line added to the invite text' },
+        invite: { type: 'array', items: { type: 'string' }, description: 'Optional: names of exactly who to invite (first name or full name). Leave out to invite the starter\'s circle.' } } } },
   { name: 'widen', description: 'Ask more people to a game the player started (same as replying MORE).',
     input_schema: { type: 'object', additionalProperties: false, required: ['game_id'], properties: { game_id: { type: 'string' } } } },
   { name: 'cancel', description: 'Cancel a game the player started. Confirm first unless they clearly said cancel.',
@@ -112,7 +114,7 @@ async function getStats(db, { scope = 'all', player } = {}) {
 export async function runAssistant({ db, secret, memberId, text, preview }) {
   const ai = client()
   if (!ai) {
-    return { reply: "Sorry, I only understand Y, N, M, MORE, CANCEL and PAID right now. Your page has everything else.", actions: [], engine: 'rules (no AI key)' }
+    return { reply: "Sorry, I only understand Y, N, M, MORE, CALL OFF and PAID right now. Your page has everything else.", actions: [], engine: 'rules (no AI key)' }
   }
   const { data: ctx, error } = await db.rpc('ss_srv_context', { p_secret: secret, p_member: memberId })
   if (error) throw error

@@ -5,6 +5,10 @@
       "destination": "/api/$1"
     },
     {
+      "source": "/cal/(.*)",
+      "destination": "/api/cal?c=$1"
+    },
+    {
       "source": "/night/(.*)",
       "destination": "/index.html"
     },

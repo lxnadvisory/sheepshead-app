@@ -9,6 +9,7 @@ import { NewGameForm, PeopleList, StatusBadge, MemberPicker, fmtWhen, calendarUr
 
 const SECTIONS = [
   { id: 'games', label: 'Games' },
+  { id: 'intro', label: 'Intro' },
   { id: 'people', label: 'People' },
   { id: 'money', label: 'Money' },
   { id: 'texts', label: 'Texts' },
@@ -64,6 +65,7 @@ export default function SchedulePage() {
         ))}
       </div>
       {section === 'games' && <Games state={state} run={run} busy={busy} />}
+      {section === 'intro' && <Intro state={state} reload={load} />}
       {section === 'people' && <People state={state} run={run} busy={busy} />}
       {section === 'money' && <Money state={state} run={run} />}
       {section === 'texts' && <Texts state={state} reload={load} />}
@@ -244,6 +246,71 @@ function MemberEditor({ m, state, run, busy, site }) {
   )
 }
 
+// The welcome text from the Shed number: Jake words it and picks who gets it.
+function Intro({ state, reload }) {
+  const saved = String(state.settings?.intro_text ?? '')
+  const [body, setBody] = useState(saved)
+  const [picked, setPicked] = useState([])
+  const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState(null)
+  const live = state.settings?.texting_mode === 'live'
+  const me = state.members.find(m => m.is_admin && m.token === getAdminToken())
+  const textable = state.members.filter(m => m.active && m.phone && m.sms_status !== 'opted_out')
+  const cant = state.members.filter(m => m.active && (!m.phone || m.sms_status === 'opted_out'))
+  const got = state.members.filter(m => m.intro_sent_at)
+  const segments = Math.ceil(body.length / 153) || 1
+
+  const go = async (members) => {
+    setBusy(true); setResult(null)
+    try {
+      const r = await rpc('ss_admin_send_intro', { p_members: members, p_body: body, p_resend: false })
+      const bits = []
+      bits.push(r.mode === 'live' ? `Sent to ${r.sent}.` : `Test mode: ${r.sent} would get it (see Texts).`)
+      if (r.already_had_it?.length) bits.push(`Already had it: ${r.already_had_it.join(', ')}.`)
+      if (r.cant_text?.length) bits.push(`Can't text (no phone or opted out): ${r.cant_text.join(', ')}.`)
+      setResult(bits.join(' ')); setPicked([]); await reload()
+    } catch (e) { setResult('⚠ ' + e.message) } finally { setBusy(false) }
+  }
+  const save = async () => {
+    setBusy(true)
+    try { await rpc('ss_admin_set_intro', { p_body: body }); setResult('Saved.'); await reload() }
+    catch (e) { setResult('⚠ ' + e.message) } finally { setBusy(false) }
+  }
+
+  return (
+    <>
+      <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
+        The first text people get from the Shed number. A second text follows with their own link.
+        Each person gets it once. {live ? '' : 'Texting is in test mode, so nothing actually goes out yet.'}
+      </div>
+      <Field label="Intro text">
+        <textarea value={body} onChange={e => setBody(e.target.value)} rows={12} style={inputStyle({ fontFamily: 'inherit' })} />
+        <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+          {body.length} characters, about {segments} text segment{segments === 1 ? '' : 's'}. Keep "Reply STOP to opt out." at the end.
+          {body !== saved && <> · <button className="btn btn-ghost btn-sm" disabled={busy} onClick={save}>Save wording</button></>}
+        </div>
+      </Field>
+      {me && (
+        <button className="btn btn-primary" disabled={busy || !body.trim()} onClick={() => go([me.id])}>
+          {me.intro_sent_at ? 'You already got it' : 'Send it to me first'}
+        </button>
+      )}
+      <Field label="Send to">
+        <MemberPicker members={textable} selected={picked} onChange={setPicked}
+          hint={`Only people with a phone who haven't opted out. ${got.length} of ${textable.length} have it.`} />
+      </Field>
+      <button className="btn btn-primary" disabled={busy || !picked.length || !body.trim()} onClick={() => go(picked)}>
+        Send intro to {picked.length || 'the'} {picked.length === 1 ? 'person' : 'people'} picked
+      </button>
+      {result && <div className="card" style={{ padding: 10, fontSize: 13 }}>{result}</div>}
+      {got.length > 0 && <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>Have it: {got.map(m => m.name).join(', ')}</div>}
+      {cant.length > 0 && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>Can't text yet: {cant.map(m => m.name + (m.sms_status === 'opted_out' ? ' (opted out)' : ' (no phone)')).join(', ')}</div>}
+    </>
+  )
+}
+
+const DEBT_LABEL = { open: 'not paid yet', claimed: 'says paid', paid: 'confirmed paid', disputed: 'payee says not received', forgiven: 'forgiven' }
+
 function Money({ state, run }) {
   const open = state.debts.filter(d => d.status !== 'paid' && d.status !== 'forgiven')
   const done = state.debts.filter(d => d.status === 'paid' || d.status === 'forgiven')
@@ -251,17 +318,19 @@ function Money({ state, run }) {
     <div className="card" style={{ padding: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
       <div>
         <strong>{d.from}</strong> owes <strong>{d.to}</strong> ${Number(d.amount).toFixed(2)}
-        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{d.night} · {d.status}{d.asked ? ` · asked ${d.asked}x` : ''}</div>
+        <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>{d.night} · {DEBT_LABEL[d.status] ?? d.status}{d.asked ? ` · asked ${d.asked}x` : ''}</div>
       </div>
       <select value={d.status} onChange={e => run('ss_admin_debt_set', { p_debt: d.id, p_status: e.target.value }, 'Updated')} style={inputStyle({ width: 'auto', fontSize: 13 })}>
-        {['open', 'claimed', 'paid', 'disputed', 'forgiven'].map(s => <option key={s} value={s}>{s}</option>)}
+        {['open', 'claimed', 'paid', 'disputed', 'forgiven'].map(s => <option key={s} value={s}>{DEBT_LABEL[s]}</option>)}
       </select>
     </div>
   )
   return (
     <>
       <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>
-        After a night ends, each person who's down gets one text with Venmo links. They're asked "Did you pay?" the next day at noon and again 3 days later.
+        After a night ends, each person who's down gets one text with Venmo links, and each winner gets what they won and who's paying them.
+        Everyone gets the night's recap link. People who owe are asked "Did you pay?" the next day at noon and again 3 days later; a Y marks it paid
+        and tells the winner, who can reply NOTPAID if it never came.
         Counting starts with nights on or after {String(state.settings?.settle_from ?? '').replace(/"/g, '')}.
       </div>
       {open.length === 0 && <p style={{ color: 'var(--text-secondary)' }}>Nobody owes anybody.</p>}

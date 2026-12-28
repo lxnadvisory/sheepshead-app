@@ -24,9 +24,11 @@ async function twilioSend(to, body) {
   const sid = process.env.TWILIO_ACCOUNT_SID, token = process.env.TWILIO_AUTH_TOKEN
   if (!sid || !token) throw new Error('Twilio is not set up (TWILIO_ACCOUNT_SID / TWILIO_AUTH_TOKEN)')
   const form = new URLSearchParams({ To: to, Body: toGsm(body) })
+  // Always send From the Shed's own number when it's set: the shared messaging service also
+  // holds the pickleball number, and Twilio would otherwise pick either one.
+  if (process.env.TWILIO_FROM) form.set('From', process.env.TWILIO_FROM)
   if (process.env.TWILIO_MESSAGING_SERVICE_SID) form.set('MessagingServiceSid', process.env.TWILIO_MESSAGING_SERVICE_SID)
-  else if (process.env.TWILIO_FROM) form.set('From', process.env.TWILIO_FROM)
-  else throw new Error('Set TWILIO_FROM or TWILIO_MESSAGING_SERVICE_SID')
+  if (!form.has('From') && !form.has('MessagingServiceSid')) throw new Error('Set TWILIO_FROM (the Shed number)')
   const r = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
     method: 'POST',
     headers: { authorization: 'Basic ' + Buffer.from(`${sid}:${token}`).toString('base64'), 'content-type': 'application/x-www-form-urlencoded' },

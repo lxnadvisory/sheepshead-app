@@ -2,14 +2,15 @@
 // tested without a network. Anything not matched here goes to the assistant.
 
 const WORDS = {
-  stop: ['stop', 'stopall', 'unsubscribe', 'cancel all', 'end', 'quit', 'optout', 'opt out', 'revoke'],
+  // CANCEL alone is a carrier opt-out keyword (Twilio unsubscribes the sender), so it means stop here too.
+  stop: ['stop', 'stopall', 'unsubscribe', 'cancel', 'cancel all', 'end', 'quit', 'optout', 'opt out', 'revoke'],
   start: ['start', 'unstop', 'subscribe', 'opt in', 'optin'],
   help: ['help', 'info'],
   yes: ['y', 'yes', 'yep', 'yeah', 'yea', 'yup', 'in', 'im in', "i'm in", 'count me in', 'sure', 'ok', 'okay', '👍', 'si'],
   no: ['n', 'no', 'nope', 'out', 'im out', "i'm out", 'cant', "can't", 'pass', 'not this time', '👎'],
   maybe: ['m', 'maybe', 'possibly', 'prob', 'probably', 'not sure', 'tbd', '?'],
   more: ['more', 'widen', 'ask more', 'invite more'],
-  cancel: ['cancel', 'cancel game', 'call it off'],
+  cancel: ['call off', 'calloff', 'cancel game', 'cancel the game', 'call it off'],
   paid: ['paid', 'i paid', 'sent', 'done', 'venmoed', 'paid it', 'sent it'],
   notpaid: ['not paid', 'didnt get it', "didn't get it", 'never got it', 'not received', 'no payment'],
 }

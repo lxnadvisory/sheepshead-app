@@ -451,7 +451,8 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
     if (renege) flagsRef.current.push({ type: 'renege', card, pid })
     else if (armWho && armWho !== pid) flagsRef.current.push({ type: 'out_of_turn', card, pid, arm: armWho })
     const nh = playCard(h, card, pid); handRef.current = nh   // so a second card in the same read sees this one
-    setHand(nh); setSuggest([]); stableRef.current = {}
+    // Several cards from one photo: keep the rest up for the next players to tap
+    setHand(nh); setSuggest(prev => prev.filter(x => x.multi && x.card !== card)); stableRef.current = {}
     navigator.vibrate?.(40)
   }, [])
 
@@ -513,6 +514,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
       const order = sure.length > 1 ? bySeat(now, sure) : null
       if (sure.length === 1 && ranked.filter(c => c.conf >= 0.5).length === 1) commit(sure[0].card, 'claude', sure[0].conf)
       else if (order) for (const c of order) commit(c.card, 'claude', c.conf)
+      else if (sure.length > 1) setSuggest(sure.map(x => ({ ...x, cloud: true, multi: true })))
       else setSuggest(ranked.slice(0, 3).map(x => ({ ...x, cloud: true })))
       setCloud({ busy: false, note: '' })
     } catch (e) { setCloud({ busy: false, note: 'Claude read failed: ' + (e?.message ?? e) }) }
@@ -746,7 +748,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
             {suggest.length > 0 && (
               <div style={card}>
-                <div style={h2}>{suggest[0]?.cloud ? 'Claude isn\'t sure.' : 'Not sure.'} Which card did {nameOf(next)} play?</div>
+                <div style={h2}>{suggest[0]?.multi ? `Claude sees ${suggest.length} new cards. Tap ${nameOf(next)}'s card first, then the next player's.` : suggest[0]?.cloud ? 'Claude isn\'t sure.' : 'Not sure.'}{suggest[0]?.multi ? '' : ` Which card did ${nameOf(next)} play?`}</div>
                 <div style={{ display: 'flex', gap: 8 }}>{suggest.map(s => <CardChip key={s.card} card={s.card} sub={`${Math.round(s.score * 100)}%`} onClick={() => commit(s.card, s.cloud ? 'claude' : 'model-confirmed', s.conf)} />)}</div>
               </div>
             )}

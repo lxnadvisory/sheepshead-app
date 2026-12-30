@@ -54,6 +54,8 @@ export function startPublisher(getStream, getFrame) {
   return {
     /** Re-send to everyone, e.g. after switching lens. */
     refresh() { [...peers.keys()].forEach(connect) },
+    /** Any screen connected, connecting or taking frames: keep the overlay video fresh. */
+    watching: () => peers.size + framesFor.size > 0,
     count: () => [...peers.values()].filter(pc => pc.connectionState === 'connected').length + framesFor.size,
     stop() { clearInterval(frameTimer); peers.forEach(pc => pc.close()); peers.clear(); supabase.removeChannel(ch) },
   }

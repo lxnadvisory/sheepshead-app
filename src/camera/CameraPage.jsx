@@ -385,7 +385,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
             mixStreamRef.current = mix.captureStream?.(10) ?? null
             publisherRef.current?.refresh()
           }
-          if (screensRef.current > 0 || !mix.drawn) {
+          if (publisherRef.current?.watching?.() || screensRef.current > 0 || !mix.drawn) {
             const m = mix.getContext('2d')
             m.drawImage(v, 0, 0, mix.width, mix.height)
             m.drawImage(c, 0, 0, mix.width, mix.height)

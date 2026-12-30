@@ -52,7 +52,41 @@ async function sendQueued(c) {
       failed++
     }
   }
-  return { mode: claim.mode, sent, failed }
+  let calendar = null
+  if (claim.mode === 'live') {
+    try { calendar = await syncCalendar(c) } catch (e) { console.error('[sms] calendar sync failed', e); calendar = { error: e.message } }
+  }
+  return { mode: claim.mode, sent, failed, calendar }
+}
+
+// Calendar invites: confirmed players become guests on the Shed Google Calendar event.
+// The Apps Script (supabase/migrations/20261230_calendar_invites.sql explains the rules)
+// emails only newly added guests, once; removals and everything else are silent.
+async function syncCalendar(c) {
+  const p = await rpc(c, 'ss_srv_cal_pending', { p_secret: SECRET })
+  if (!p?.ready || !p.games?.length) return { games: 0 }
+  let done = 0
+  for (const g of p.games) {
+    const r = await fetch(p.url, {
+      method: 'POST', headers: { 'content-type': 'text/plain' }, redirect: 'follow',
+      body: JSON.stringify({
+        secret: p.secret, calendarId: p.calendar_id, eventId: g.event_id || null,
+        title: g.title, location: g.location, description: g.description,
+        start: new Date(g.start).toISOString(), end: new Date(g.end).toISOString(),
+        add: g.add.map(x => x.email), remove: g.remove.map(x => x.email),
+      }),
+    })
+    const txt = await r.text()
+    let j
+    try { j = JSON.parse(txt) } catch { throw new Error(`Google replied ${r.status}: ${txt.slice(0, 120)}`) }
+    if (!j.ok) throw new Error(`calendar: ${j.error}`)
+    await rpc(c, 'ss_srv_cal_done', {
+      p_secret: SECRET, p_game: g.game_id, p_event_id: j.eventId,
+      p_added: g.add.map(x => x.member_id), p_removed: g.remove.map(x => x.member_id),
+    })
+    done++
+  }
+  return { games: done }
 }
 
 // One inbound text: simple replies first, then the assistant.

@@ -243,6 +243,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
   const angles = seatAngles ?? defaultSeatAngles(seats)
   const anglesRef = useRef(angles); anglesRef.current = angles
+  const calibratedRef = useRef(false); calibratedRef.current = Boolean(seatAngles)
   const orderRef = useRef(order); orderRef.current = order
   const nameRef = useRef(nameOf); nameRef.current = nameOf
   const dealer = seats[dealerIdx]
@@ -338,6 +339,19 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
           // centre zone
           g.strokeStyle = 'rgba(255,255,255,0.25)'; g.setLineDash([6, 6]); g.beginPath()
           g.arc(c.width / 2, c.height / 2, CENTER_R * Math.min(c.width, c.height) * 1.6, 0, Math.PI * 2); g.stroke(); g.setLineDash([])
+          // Who sits where: each player's name on their side of the table (calibrated = green, guessed = grey)
+          {
+            const angs = anglesRef.current, cal = calibratedRef.current, R = Math.min(c.width, c.height) * 0.44
+            g.font = 'bold 14px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle'
+            for (const pid of orderRef.current) {
+              const a = (angs[pid] ?? 0) * Math.PI / 180
+              const x = c.width / 2 + Math.cos(a) * R * (c.width / Math.min(c.width, c.height)) * 0.95, y = c.height / 2 + Math.sin(a) * R
+              const txt = nameRef.current(pid), w = g.measureText(txt).width + 12
+              g.fillStyle = 'rgba(0,0,0,0.6)'; g.fillRect(x - w / 2, y - 11, w, 22)
+              g.fillStyle = cal ? '#4ade80' : '#d4d4d8'; g.fillText(txt, x, y)
+            }
+            g.textAlign = 'start'; g.textBaseline = 'alphabetic'
+          }
           const hands = trackerRef.current?.detect(v, ts) ?? []
           for (const h of hands) {
             const near = Math.hypot(h.center.x - 0.5, h.center.y - 0.5) < CENTER_R

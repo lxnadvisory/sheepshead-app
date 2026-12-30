@@ -62,7 +62,7 @@ async function handleText(c, { phone, body, memberId, preview }) {
   let reply = res.reply, actions = [], engine = 'rules'
   if (!res.handled && res.member_id) {
     try {
-      ;({ reply, actions, engine } = await runAssistant({ db: c, secret: SECRET, memberId: res.member_id, text: body, preview }))
+      ;({ reply, actions, engine } = await runAssistant({ db: c, secret: SECRET, memberId: res.member_id, text: body, preview, inboxId: res.inbox_id }))
     } catch (e) {
       console.error('[sms] assistant failed', e)
       reply = 'Sorry, something went wrong on my end. Reply Y, N or M to an invite, or use your page.'

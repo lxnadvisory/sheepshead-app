@@ -88,7 +88,7 @@ export function startViewer({ onStream, onStatus, onFrame }) {
       pc?.close()
       pc = new RTCPeerConnection(ICE)
       onStatus?.('connecting')
-      pc.ontrack = e => { onStream?.(e.streams[0]); watchForBlack(e.streams[0]) }
+      pc.ontrack = e => { onStream?.(e.streams[0]); watchForBlack(e.streams[0]); watchForStall(pc) }
       pc.onicecandidate = e => e.candidate && send('ice', { viewerId, from: 'view', candidate: e.candidate.toJSON() })
       pc.onconnectionstatechange = () => {
         if (pc.connectionState === 'connected') { clearTimeout(connectTimer); onStatus?.('live') }
@@ -106,6 +106,20 @@ export function startViewer({ onStream, onStatus, onFrame }) {
     .on('broadcast', { event: 'publisher-up' }, () => { if (!frames) hello() })
     .on('broadcast', { event: 'frame' }, ({ payload }) => { if (frames) { onFrame?.(payload.jpg); onStatus?.('frames-live') } })
     .subscribe(s => { if (s === 'SUBSCRIBED') hello() })
+
+  // Video stops moving (phone asleep, tab in the background, link stuck): say so and reconnect
+  let stallTimer = 0
+  function watchForStall(conn) {
+    clearInterval(stallTimer)
+    let last = -1, since = 0
+    stallTimer = setInterval(async () => {
+      if (conn !== pc || conn.connectionState !== 'connected') return
+      const stats = await conn.getStats().catch(() => null); if (!stats) return
+      let frames = 0; stats.forEach(r => { if (r.type === 'inbound-rtp' && r.kind === 'video') frames = r.framesDecoded ?? 0 })
+      if (frames !== last) { last = frames; since = Date.now(); return }
+      if (Date.now() - since > 6000) { since = Date.now(); onStatus?.('stalled'); pc?.close(); pc = null; onStream?.(null); send('hello', { viewerId, raw }) }
+    }, 2000)
+  }
 
   // Some phones send the drawn-on overlay as black frames: if the picture stays
   // black, ask for the plain camera instead

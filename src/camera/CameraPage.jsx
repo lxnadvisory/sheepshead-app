@@ -300,6 +300,14 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const ctlRef = useRef(null)
   useEffect(() => { sendState() }, [hand, guess, suggest, cloud, autoStatus, cost, saver, auto, tier, bury, jackAnswer, send]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Keep the phone awake: if its screen locks, the camera and the video to other screens stop
+  useEffect(() => {
+    let lock = null
+    const get = () => { if (document.visibilityState === 'visible') navigator.wakeLock?.request('screen').then(l => { lock = l }).catch(() => {}) }
+    get(); document.addEventListener('visibilitychange', get)
+    return () => { document.removeEventListener('visibilitychange', get); lock?.release?.().catch(() => {}) }
+  }, [])
+
   // Camera + models
   useEffect(() => {
     let stop = false, raf = 0, lastDet = 0, lastMotion = 0, lastTick = 0

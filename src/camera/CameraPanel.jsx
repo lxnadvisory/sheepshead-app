@@ -87,6 +87,7 @@ export default function CameraPanel({ game, onHand }) {
                   : status === 'frames' ? 'Your network blocks direct video, so switching to the backup route…'
                   : status === 'failed' ? <>Found the camera phone but the video couldn't get through. Put the phone and this screen on the <b>same Wi-Fi</b> (not cellular), then reload.</>
                   : status === 'lost' ? 'Lost the camera phone. Reconnecting…'
+                  : status === 'stalled' ? <>The phone stopped sending video. Reconnecting… If this keeps happening, keep the phone's screen on (Saver mode is fine) and /cam open in front.</>
                   : status === 'retrying-plain' ? 'The picture came through black, so I asked the phone for its plain camera. One moment…'
                   : status === 'connecting' ? 'Found the camera phone. Connecting the video…'
                   : fresh ? 'The camera phone is running, waiting for its video…'

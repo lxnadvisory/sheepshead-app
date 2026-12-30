@@ -2,7 +2,7 @@
 // Claude with tools that call the ss_srv_* database functions.
 // In preview mode (the Schedule tab's "Try a text" box) nothing is changed.
 import Anthropic from '@anthropic-ai/sdk'
-import { computeAnalytics } from '../../src/lib/analytics.js'
+import { SCHEMA, appStats, buildStatsDb, fullNames, loadRows, queryStats } from './statsDb.js'
 
 const SYSTEM = `You are "The Mench" (named for the queen of clubs), the text-message scheduler for Sheepshead at the Shed, a group of friends in Wisconsin who play sheepshead (5-handed, Jack of Diamonds partner, money game). Jake Aleckson runs the group. You answer texts from players.
 
@@ -29,9 +29,21 @@ House rules (for questions about the game):
 How to reply:
 - This is SMS. Keep replies under 300 characters, plain text, no emoji, no markdown, no links except the player's own link when useful.
 - Use the tools to act. Only act on what the player clearly asked for. If a request is ambiguous (which game? what time?), ask one short question instead of guessing.
-- Use get_stats for any question about results, money won or lost, records, or who plays best. Never make up numbers.
 - If someone wants something you can't do (change a score, add a place, a complaint), use tell_organizer and say Jake will see it.
-- Be friendly and brief, like a buddy in the group chat.`
+- Be friendly and brief, like a buddy in the group chat.
+- recent_texts in the context is this player's own conversation with you. Use it for follow-ups like "what about Tyler?".
+
+Stats questions:
+- You can answer anything about past results: money, picking, partners, defense, cracks, blitzes, seats, streaks, head to head, trends, single nights or hands, what-ifs. Always look it up. Never make up or guess a number, and never say you can't answer before you've tried a query.
+- get_stats has the same numbers as the app's Analytics page: leaderboard, records, awards and a full card for one player, for all time, a year, a month, one night or the last night. Use it first when it covers the question, so your answer matches the app.
+- query_stats runs your own SQL on every hand ever scored. Use it for everything else. If a query fails or looks wrong, fix it and try again.
+- "This year" means the current calendar year in Wisconsin. If there are no games yet in the period asked about, say so and give the closest thing (e.g. last year). A football season runs Sep-Feb and crosses the new year.
+- Rates need a sample. For "best" or "worst" by percentage, require a sensible minimum (about 10 hands or picks, 3 for pairs) and mention the count when it's small.
+- Lead with the answer and the number, then at most one interesting detail. For a list, give the top 3 to 5 as short lines. Up to 450 characters is fine for a list. Money is whole dollars like +$42 or -$17.
+- If a question is loose ("who's the best?"), pick the most natural reading, answer it, and say what you measured.
+- If the data can't settle it (which cards were played, who held what, anything before scoring started), say that in one line and give the nearest thing you can.
+- Everyone's results are open to the whole group. Not open: phone numbers, emails, links, who still owes whom, and other people's games or invites. You can't look those up, so say so if asked.
+- Names in the data are full names. In this group "Smith" means Matt Smith (not Steve Smith) and "Matt S" means Matt Schaefer; Chris and Mike are also Schaefers. If a name could be two people, ask. In replies use the short name people go by (Smith, Matt S, Tyler). Full names are only for the stats tools: when you invite someone to a game, pass the name the way the player typed it.`
 
 const TOOLS = [
   { name: 'respond', description: "Set the player's answer for a game they were invited to.",
@@ -55,10 +67,12 @@ const TOOLS = [
     input_schema: { type: 'object', additionalProperties: false, required: ['name'], properties: { name: { type: 'string' } } } },
   { name: 'tell_organizer', description: 'Pass a message to Jake (the organizer).',
     input_schema: { type: 'object', additionalProperties: false, required: ['message'], properties: { message: { type: 'string' } } } },
-  { name: 'get_stats', description: 'Sheepshead results from the scoring app: leaderboard, nights, records and per-player stats.',
+  { name: 'get_stats', description: "The app's own Analytics numbers for a period: leaderboard, records, awards, and optionally everything about one player.",
     input_schema: { type: 'object', additionalProperties: false,
-      properties: { scope: { type: 'string', description: '"all" (default), "last" for the last night, or a night date YYYY-MM-DD' },
-        player: { type: 'string', description: 'Optional player name to get detailed stats for' } } } },
+      properties: { period: { type: 'string', description: '"all" (default), "last" for the last night, a year YYYY, a month YYYY-MM, or a night YYYY-MM-DD' },
+        player: { type: 'string', description: 'Optional: full name of a player to get their full stat card' } } } },
+  { name: 'query_stats', description: `Run one read-only SQLite SELECT over every hand ever scored. Tables:${SCHEMA}\nReturns up to 100 rows, so aggregate. Window functions work.`,
+    input_schema: { type: 'object', additionalProperties: false, required: ['sql'], properties: { sql: { type: 'string' } } } },
 ]
 
 const ACTIONS = { respond: 'respond', start_game: 'start_game', widen: 'widen', cancel: 'cancel', mark_paid: 'debt_paid', mark_received: 'debt_received', set_name: 'set_name', tell_organizer: 'tell_organizer' }
@@ -70,56 +84,32 @@ function client() {
   return null
 }
 
-async function selectAll(db, table, cols = '*') {
-  const rows = []
-  for (let from = 0; ; from += 1000) {
-    const { data, error } = await db.from(table).select(cols).order('id').range(from, from + 999)
-    if (error) throw error
-    rows.push(...(data || []))
-    if (!data || data.length < 1000) return rows
-  }
-}
-
-const pct = r => (r && r.pct != null ? Math.round(r.pct * 100) + '%' : null)
-
-async function getStats(db, { scope = 'all', player } = {}) {
-  const [players, sessions, hands] = await Promise.all([['players_public', 'id,first_name,last_name'], ['sessions'], ['hands']].map(([t, c]) => selectAll(db, t, c)))
-  const a = computeAnalytics({ players, sessions, hands }, { scope: scope || 'all' })
-  const name = {}
-  for (const p of players) name[p.id] = [p.first_name, p.last_name].filter(Boolean).join(' ') || p.name || p.id
-  const row = pid => {
-    const p = a.players[pid]
-    return { name: name[pid], rank: p.rank, net: p.net, hands: p.hands, nights: p.nights, nights_won: p.nightsWon,
-      picks: p.picks, pick_win: pct(p.pickWin), loners: p.loners, loner_wins: p.lonerWins, partner_win: pct(p.partnerWin),
-      best_partner: p.bestPartner ? name[p.bestPartner.pid] : null, nemesis: p.nemesis ? name[p.nemesis.pid] : null }
-  }
-  const out = {
-    scope: a.single ? `night of ${a.night}` : 'all time',
-    nights_played: a.kpis.nights, hands_played: a.kpis.hands, last_night: a.allNights.at(-1) ?? null,
-    note: 'net is money won (+) or lost (-) in dollars',
-    leaderboard: a.ranking.slice(0, 25).map(pid => ({ name: name[pid], rank: a.players[pid].rank, net: a.players[pid].net, hands: a.players[pid].hands })),
-    biggest_hand: a.records?.biggestHand ? { name: name[a.records.biggestHand.pid], amount: a.records.biggestHand.delta } : null,
-  }
-  if (player) {
-    const q = player.toLowerCase()
-    const pid = a.ranking.find(id => (name[id] ?? '').toLowerCase().includes(q))
-    out.player = pid ? row(pid) : `No results for "${player}" in this scope.`
-  }
-  return out
+// The player's last few texts and replies, so follow-up questions make sense.
+// Never worth failing a reply over: without it, each text just stands alone.
+async function recentTexts(db, secret, memberId, inboxId, preview) {
+  const { data, error } = await db.rpc('ss_srv_recent_texts', { p_secret: secret, p_member: memberId, p_before: inboxId ?? null, p_preview: !!preview })
+  if (error) { console.error('[sms] recent texts', error.message); return [] }
+  return data ?? []
 }
 
 /**
  * @returns {Promise<{reply: string, actions: object[], engine: string}>}
  */
-export async function runAssistant({ db, secret, memberId, text, preview }) {
+export async function runAssistant({ db, secret, memberId, text, preview, inboxId }) {
   const ai = client()
   if (!ai) {
     return { reply: "Sorry, I only understand Y, N, M, MORE, CALL OFF and PAID right now. Your page has everything else.", actions: [], engine: 'rules (no AI key)' }
   }
-  const { data: ctx, error } = await db.rpc('ss_srv_context', { p_secret: secret, p_member: memberId })
+  const [{ data: ctx, error }, recent] = await Promise.all([
+    db.rpc('ss_srv_context', { p_secret: secret, p_member: memberId }), recentTexts(db, secret, memberId, inboxId, preview)])
   if (error) throw error
+  let statsName
+  if (ctx.player_id) {
+    const { data: p } = await db.from('players_public').select('id,first_name,last_name').eq('id', ctx.player_id)
+    statsName = fullNames(p ?? [])[ctx.player_id]
+  }
   const context = {
-    now_wisconsin: ctx.now_local, you: ctx.me, your_link: ctx.link,
+    now_wisconsin: ctx.now_local, you: ctx.me, your_name_in_stats: statsName, your_link: ctx.link,
     your_games: ctx.games.map(g => ({ id: g.id, when: g.when, place: g.venue?.name, status: g.status, started_by: g.started_by?.name,
       you_started_it: g.mine, your_answer: g.my_response, in: g.people.filter(p => p.response === 'yes').map(p => p.name),
       waitlist: g.people.filter(p => p.response === 'waitlist').map(p => p.name), maybe: g.people.filter(p => p.response === 'maybe').map(p => p.name) })),
@@ -127,12 +117,16 @@ export async function runAssistant({ db, secret, memberId, text, preview }) {
     your_debts: ctx.debts.map(d => ({ id: d.id, night: d.night, amount: d.amount, status: d.status, direction: d.direction, other: d.other,
       how_to_pay: d.direction === 'owe' ? (d.venmo ? `Venmo @${String(d.venmo).replace(/^@/, '')}` : (d.pay_note || 'cash at the next game')) : undefined })),
   }
+  if (recent.length) context.recent_texts = recent
+  // Loaded once per text, and only if a stats tool is used
+  let rowsP, sdb
+  const rows = () => (rowsP ??= loadRows(db))
   const messages = [{ role: 'user', content: [
     { type: 'text', text: `Context (from the database, current as of now):\n${JSON.stringify(context)}` },
     { type: 'text', text: `Text from ${ctx.me.name}:\n${text}` },
   ] }]
   const actions = []
-  for (let turn = 0; turn < 6; turn++) {
+  for (let turn = 0; turn < 10; turn++) {
     const params = {
       model: ai.model, max_tokens: 4000, system: SYSTEM, tools: TOOLS, messages,
       cache_control: { type: 'ephemeral' },
@@ -145,7 +139,7 @@ export async function runAssistant({ db, secret, memberId, text, preview }) {
     messages.push({ role: 'assistant', content: resp.content })
     const uses = resp.content.filter(b => b.type === 'tool_use')
     if (resp.stop_reason !== 'tool_use' || !uses.length) {
-      const reply = resp.content.filter(b => b.type === 'text').map(b => b.text).join('\n').trim()
+      const reply = resp.content.filter(b => b.type === 'text').map(b => b.text).join('\n').replace(/\*\*/g, '').trim()
       return { reply, actions, engine: ai.model }
     }
     const results = []
@@ -153,7 +147,10 @@ export async function runAssistant({ db, secret, memberId, text, preview }) {
       let content, isError = false
       try {
         if (u.name === 'get_stats') {
-          content = JSON.stringify(await getStats(db, u.input))
+          content = JSON.stringify(appStats(await rows(), u.input))
+        } else if (u.name === 'query_stats') {
+          sdb ??= buildStatsDb(await rows())
+          content = queryStats(sdb, u.input.sql)
         } else if (ACTIONS[u.name]) {
           const args = { ...u.input }
           actions.push({ action: u.name, args })

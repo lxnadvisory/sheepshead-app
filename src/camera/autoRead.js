@@ -41,9 +41,11 @@ export function createMotionWatch() {
   }
 }
 
-/** Centre square of the frame (full height), as base64 JPEG ≤ maxSide. Returns { image, crop } (crop in 0–1 frame units). */
-export function cropJpeg(video, maxSide = 1024) {
-  const vw = video.videoWidth, vh = video.videoHeight, s = Math.min(vw, vh)
+/** Middle of the table (the same square the motion watch uses, 70% of the frame height), as base64 JPEG ≤ maxSide.
+ *  Tighter than the full frame so cards in players' hands near the edges stay out, and each played card is bigger.
+ *  Returns { image, crop } (crop in 0–1 frame units). */
+export function cropJpeg(video, maxSide = 1024, frac = 0.7) {
+  const vw = video.videoWidth, vh = video.videoHeight, s = Math.round(Math.min(vw, vh) * frac)
   const x0 = (vw - s) / 2, y0 = (vh - s) / 2, out = Math.min(maxSide, s)
   const c = document.createElement('canvas'); c.width = c.height = out
   c.getContext('2d').drawImage(video, x0, y0, s, s, 0, 0, out, out)

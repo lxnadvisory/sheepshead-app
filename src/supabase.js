@@ -18,8 +18,8 @@ function readOnly(c) {
   const blocked = what => Promise.resolve({ data: null, error: { message: `Practice copy: ${what} is turned off (nothing is saved to the real app)` } })
   return {
     // cam_hands is the camera experiment's own table (compared against the real
-    // hands, never mixed in): the one table the practice copy may write
-    from: table => table === 'cam_hands' ? c.from(table) : ({ select: (...a) => c.from(table).select(...a),
+    // hands, never mixed in) and cam_photos (its photos): the only tables the practice copy may write
+    from: table => table === 'cam_hands' || table === 'cam_photos' ? c.from(table) : ({ select: (...a) => c.from(table).select(...a),
       insert: () => blocked('saving'), upsert: () => blocked('saving'), update: () => ({ eq: () => blocked('saving'), in: () => blocked('saving'), match: () => blocked('saving') }),
       delete: () => ({ eq: () => blocked('deleting'), in: () => blocked('deleting'), match: () => blocked('deleting') }) }),
     rpc: () => blocked('this'),

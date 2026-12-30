@@ -25,6 +25,7 @@ const STORE = 'shed_cam_practice_v1'
 const LENS_KEY = 'shed_cam_lens'
 const WIDE = /ultra ?wide|0[.,]5|wide.?angle/i
 const FRONT = /front|user|facetime|selfie/i
+const APP_VERSION = 'cam-proto-5'
 const CENTER_R = 0.22          // a hand this close to frame centre is "reaching in"
 const STABLE_RUNS = 3          // detector must see a new card this many runs in a row
 const AUTO_SCORE = 0.6         // auto-accept a corrected read above this
@@ -235,6 +236,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const showAuto = v => { if (autoStatusRef.current !== v) { autoStatusRef.current = v; setAutoStatus(v) } }
   const tierRef = useRef(tier); tierRef.current = tier
   const motionRef = useRef(null), cloudBusyRef = useRef(false), lastReadRef = useRef(0), readsRef = useRef(0)
+  const handKeyRef = useRef(crypto.randomUUID())   // ties this hand's photos (cam_photos) to its cam_hands row
   const pendingExRef = useRef(null), handExRef = useRef([]), readCardsRef = useRef(null)
   useEffect(() => { countExamples().then(n => setExCount(n || 0)) }, [])
   const metaRef = useRef({}), flagsRef = useRef([]), startedRef = useRef(null), recStartRef = useRef(null)
@@ -254,7 +256,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   useEffect(() => {
     setHand(newHand({ order })); setBury(null); setFlag(null); setSuggest([]); setGuess(null); setJackAnswer(null)
     setExtras({ blitzes: {}, crackers: [], recrackers: [] }); setBlitzHint(null); metaRef.current = {}; flagsRef.current = []; startedRef.current = new Date()
-    readsRef.current = 0; handExRef.current = []; pendingExRef.current = null
+    readsRef.current = 0; handExRef.current = []; pendingExRef.current = null; handKeyRef.current = crypto.randomUUID()
     watcherRef.current.reset()
   }, [orderKey, practice.length, resetN]) // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -382,10 +384,9 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
             if (!m.moving) whiteBaseRef.current = Math.min(whiteBaseRef.current, m.white)
             whiteNowRef.current = m.white
             const newFace = m.white - whiteBaseRef.current > WHITE_GAIN
-            const overdue = seenCards(hh).length > 0 && now - lastReadRef.current > 8000   // safety net if the white check misses
             showAuto(!autoRef.current ? 'off' : isHandOver(hh) ? 'over' : cloudBusyRef.current ? 'reading'
-              : m.moving ? 'moving' : !armAway ? 'arm' : m.pending && (newFace || overdue) ? 'settling' : 'watching')
-            if (autoRef.current && !detectorRef.current && m.pending && (newFace || overdue) && !m.moving && now - m.lastMove > SETTLE_MS && armAway
+              : m.moving ? 'moving' : !armAway ? 'arm' : m.pending && newFace ? 'settling' : 'watching')
+            if (autoRef.current && !detectorRef.current && m.pending && newFace && !m.moving && now - m.lastMove > SETTLE_MS && armAway
               && now - lastReadRef.current > 1200 && !cloudBusyRef.current) readCardsRef.current?.('auto')
           }
           // card model, ~3×/s
@@ -528,6 +529,9 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
       putExample({ id: info.id, at: new Date().toISOString(), kind, image, crop, model: j.model, read: cards,
         order: h.order, trick: info.trick, before: info.before, final: null })
       handExRef.current.push(info); pendingExRef.current = info; setExCount(n => n + 1)
+      // Also keep it in the database (cam_photos) so the run can be reviewed and the photo used for training
+      supabase?.from('cam_photos').insert({ id: info.id, hand_key: handKeyRef.current, practice: !linked?.shadow, kind, model: j.model,
+        image, crop, read: cards, trick: info.trick, before: info.before, usage: j.usage ?? null, app_version: APP_VERSION }).then(() => {}, () => {})
 
       const now = handRef.current
       // Overhead, the camera also sees cards in players' hands. Played cards sit near the middle, so prefer those.
@@ -626,7 +630,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
       doubler_count: linked?.doublerCount ?? 0, mult: getMultiplier(withExtras(r)), scores,
       flags: flagsRef.current,
       video: rec && startedRef.current ? { file: rec.file, start_s: Math.max(0, Math.round((startedRef.current - rec.at) / 1000)), end_s: Math.round((Date.now() - rec.at) / 1000) } : null,
-      app_version: 'cam-proto-4',
+      app_version: APP_VERSION, practice: !linked?.shadow, hand_key: handKeyRef.current,
     }
   }
 
@@ -656,7 +660,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
   const next = expectedPlayer(hand)
   const trick = currentTrick(hand)
-  const restartHand = () => { setHand(newHand({ order })); setBury(null); setFlag(null); setGuess(null); setJackAnswer(null); setSuggest([]); watcherRef.current.reset() }
+  const restartHand = () => { handKeyRef.current = crypto.randomUUID(); setHand(newHand({ order })); setBury(null); setFlag(null); setGuess(null); setJackAnswer(null); setSuggest([]); watcherRef.current.reset() }
   // What Game Night needs to drive this phone from across the table
   ctlRef.current = () => ({
     suggest: suggest.map(x => ({ card: x.card, score: x.score, multi: !!x.multi })), note: cloud.note, busy: cloud.busy, autoStatus,

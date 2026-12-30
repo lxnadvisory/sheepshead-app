@@ -24,6 +24,7 @@ import ComparePage from './ComparePage.jsx'
 const STORE = 'shed_cam_practice_v1'
 const LENS_KEY = 'shed_cam_lens'
 const WIDE = /ultra ?wide|0[.,]5|wide.?angle/i
+const FRONT = /front|user|facetime|selfie/i
 const CENTER_R = 0.22          // a hand this close to frame centre is "reaching in"
 const STABLE_RUNS = 3          // detector must see a new card this many runs in a row
 const AUTO_SCORE = 0.6         // auto-accept a corrected read above this
@@ -303,9 +304,9 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
         await openCamera(lens)
         if (stop) { streamRef.current?.getTracks().forEach(t => t.stop()); return }
         // Labels show only after permission. Prefer the ultra-wide (0.5x) lens the first time.
-        const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && !/front|user|facetime/i.test(d.label))
+        const cams = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput')
         setLenses(cams)
-        const wide = cams.find(d => WIDE.test(d.label))
+        const wide = cams.find(d => WIDE.test(d.label) && !FRONT.test(d.label))
         if (!lens && wide && wide.deviceId !== currentDeviceId()) await openCamera(wide.deviceId)
       } catch (e) { setStatus(s => ({ ...s, cam: 'error: ' + (e?.message ?? e) })); return }
       createHandTracker().then(t => { trackerRef.current = t; setStatus(s => ({ ...s, hands: 'on' })) })
@@ -407,7 +408,8 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   // Start (or switch) the back camera. deviceId '' = the phone's default back camera.
   async function openCamera(deviceId) {
     streamRef.current?.getTracks().forEach(t => t.stop())
-    const video = deviceId
+    const video = deviceId === 'front' ? { facingMode: 'user', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 15, max: 20 } }
+      : deviceId
       ? { deviceId: { exact: deviceId }, width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 15, max: 20 } }
       : { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 }, frameRate: { ideal: 15, max: 20 } }
     const stream = await navigator.mediaDevices.getUserMedia({ video, audio: false })
@@ -419,7 +421,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
     // Some phones expose 0.5x as zoom below 1 on one combined back camera
     if (cap && cap.min < 1) { await track.applyConstraints({ advanced: [{ zoom: cap.min }] }).catch(() => {}) }
     setZoom(cap && cap.max > cap.min ? { min: cap.min, max: cap.max, value: cap.min < 1 ? cap.min : (track.getSettings().zoom ?? 1) } : null)
-    setLens(track.getSettings?.().deviceId ?? deviceId)
+    setLens(deviceId === 'front' ? 'front' : track.getSettings?.().deviceId ?? deviceId)
     const vw = videoRef.current.videoWidth, vh = videoRef.current.videoHeight
     if (vw && vh) setAspect(`${vw} / ${vh}`)
     setStatus(s => ({ ...s, cam: 'on' }))
@@ -686,18 +688,28 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
         </div>
         {cloud.note && <div style={{ fontSize: 13, color: 'var(--text-secondary)' }}>{cloud.note}</div>}
 
-        {lenses.length > 1 || zoom ? (
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
+          <span style={{ color: 'var(--text-muted)' }}>Camera</span>
+          {lenses.map((d, i) => (
+            <button key={d.deviceId || i} className={`btn btn-sm ${d.deviceId && d.deviceId === lens ? 'btn-primary' : ''}`} disabled={recording}
+              onClick={() => pickLens(d.deviceId)}>{lensName(d, i)}</button>
+          ))}
+          {!lenses.some(d => FRONT.test(d.label)) && (
+            <button className={`btn btn-sm ${lens === 'front' ? 'btn-primary' : ''}`} disabled={recording} onClick={() => pickLens('front')}>Front</button>
+          )}
+        </div>
+        {zoom && (
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 13 }}>
-            <span style={{ color: 'var(--text-muted)' }}>Lens</span>
-            {lenses.length > 1 && lenses.map((d, i) => (
-              <button key={d.deviceId} className={`btn btn-sm ${d.deviceId === lens ? 'btn-primary' : ''}`} disabled={recording}
-                onClick={() => pickLens(d.deviceId)}>{lensName(d, i)}</button>
+            <span style={{ color: 'var(--text-muted)' }}>Zoom</span>
+            {[...new Set([Math.round(zoom.min * 10) / 10, 1, 2])].filter(z => z >= zoom.min - 0.01 && z <= zoom.max).map(z => (
+              <button key={z} className={`btn btn-sm ${Math.abs(zoom.value - z) < 0.05 ? 'btn-primary' : ''}`} onClick={() => setZoomLevel(Math.max(z, zoom.min))}>{z}x</button>
             ))}
-            {zoom && [0.5, 1, 2].filter(z => z >= zoom.min && z <= zoom.max).map(z => (
-              <button key={z} className={`btn btn-sm ${Math.abs(zoom.value - z) < 0.05 ? 'btn-primary' : ''}`} onClick={() => setZoomLevel(z)}>{z}x</button>
-            ))}
+            <input type="range" min={zoom.min} max={Math.min(zoom.max, 4)} step={0.1} value={zoom.value} onChange={e => setZoomLevel(Number(e.target.value))} style={{ flex: '1 1 120px' }} />
           </div>
-        ) : null}
+        )}
+        {zoom && zoom.min >= 1 && <div style={{ fontSize: 12, color: 'var(--text-muted)' }}>
+          This lens can't zoom out past 1x. Try the other buttons in the Camera row: on many phones the 0.5x lens shows up as its own camera.
+        </div>}
 
         <>
             <div style={card}>
@@ -887,10 +899,11 @@ function CardChip({ card: c, sub, onClick, dim, small, selected }) {
 }
 
 function lensName(d, i) {
+  if (FRONT.test(d.label)) return 'Front'
   if (WIDE.test(d.label)) return '0.5x wide'
   if (/tele/i.test(d.label)) return 'Zoom'
   if (/dual|triple/i.test(d.label)) return 'Auto'
-  return d.label ? d.label.replace(/^Back /i, '').replace(/ Camera$/i, '').slice(0, 14) : `Camera ${i + 1}`
+  return /camera2|facing/i.test(d.label) || !d.label ? `Back ${i + 1}` : d.label.replace(/^Back /i, '').replace(/ Camera$/i, '').slice(0, 14)
 }
 
 function drawBoxes(g, found, c) {

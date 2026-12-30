@@ -6,6 +6,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { startViewer, watchState, sendGame, watchHands } from './liveLink.js'
 import { DECK, TRUMP_ORDER } from './rules.js'
+import TeachPrompt from './TeachPrompt.jsx'
 
 const SYM = { C: '♣', S: '♠', H: '♥', D: '♦' }
 const label = c => c.slice(0, -1) + SYM[c.slice(-1)]
@@ -169,6 +170,7 @@ function Remote({ s, hand, nm, cmd }) {
         <button className={`btn btn-sm ${c.saver ? 'btn-primary' : ''}`} onClick={() => cmd({ type: 'saver', on: !c.saver })}>🔋 Saver {c.saver ? 'on' : 'off'}</button>
         <button className={`btn btn-sm ${c.auto ? 'btn-primary' : ''}`} onClick={() => cmd({ type: 'auto', on: !c.auto })}>Claude {c.auto ? 'Auto' : 'Off'}</button>
         <button className="btn btn-sm" onClick={() => cmd({ type: 'tier', tier: c.tier === 'sonnet' ? 'haiku' : 'sonnet' })}>{c.tier === 'sonnet' ? 'Sonnet' : 'Haiku'} ⇄</button>
+        <button className={`btn btn-sm ${c.teach ? 'btn-primary' : ''}`} onClick={() => cmd({ type: 'teach', on: !c.teach })}>🎓 {c.teach ? 'Stop teaching' : 'Teach cards'}</button>
         <button className="btn btn-sm" onClick={() => cmd({ type: 'calibrate' })} disabled={c.hands !== 'on'} title={c.hands !== 'on' ? `Hand tracking: ${c.hands}` : ''}>✋ Calibrate seats{c.calibrated ? ' ✓' : ''}</button>
         <button className="btn btn-sm btn-ghost" style={{ color: 'var(--danger)' }} onClick={() => cmd({ type: 'restart' })}>✕ Throw out this hand</button>
       </div>
@@ -177,6 +179,9 @@ function Remote({ s, hand, nm, cmd }) {
         <span>{c.calibrated ? '· names on the video show where the camera thinks each seat is' : '· not calibrated yet, so the names on the video are a guess'}</span>
       </div>
             {c.hands !== 'on' && <div style={{ color: 'var(--warning)' }}>✋ Hand tracking is {c.hands ?? 'off'} on the phone, so it can't guess the picker. Tap the picker below.</div>}
+      {c.teach && <div style={{ padding: '10px 12px', borderRadius: 8, background: 'rgba(99,102,241,0.15)' }}>
+        <TeachPrompt t={c.teach} onSkip={() => cmd({ type: 'teach_skip' })} onRedo={() => cmd({ type: 'teach_redo' })} />
+      </div>}
       {c.calib && <div style={{ padding: '6px 10px', borderRadius: 8, background: 'rgba(250,204,21,0.15)', fontSize: 15 }}>Calibrating: <b>{nm(c.calib.who)}</b>, reach into the middle of the table.</div>}
       <div style={{ color: 'var(--text-secondary)' }}>
         {c.auto && AUTO_TEXT[c.autoStatus] ? AUTO_TEXT[c.autoStatus] + ' · ' : ''}{c.cost.reads} reads today · ${c.cost.usd.toFixed(2)}{c.cost.checked ? ` · Claude right ${c.cost.right} of ${c.cost.checked}` : ''}

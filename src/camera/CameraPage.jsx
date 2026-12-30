@@ -19,6 +19,8 @@ import { createCardDetector } from './cardDetector.js'
 import { createMotionWatch, SETTLE_MS, cropJpeg, loadCost, addCost, saveCost, putExample, patchExamples, countExamples, exportExamples } from './autoRead.js'
 import { startPublisher, startViewer, watchState, STATE, watchGame, sendHand } from './liveLink.js'
 import { activeRealNights, realGameLink, saveCamHand } from './shadow.js'
+import { teachPlan } from './teach.js'
+import TeachPrompt from './TeachPrompt.jsx'
 import ComparePage from './ComparePage.jsx'
 
 const STORE = 'shed_cam_practice_v1'
@@ -237,6 +239,9 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   const tierRef = useRef(tier); tierRef.current = tier
   const motionRef = useRef(null), cloudBusyRef = useRef(false), lastReadRef = useRef(0), readsRef = useRef(0)
   const handKeyRef = useRef(crypto.randomUUID())   // ties this hand's photos (cam_photos) to its cam_hands row
+  // Teach mode: { key, plan, i, phase: 'bg' | 'place' | 'clear' | 'done', bgWhite, saved, since }
+  const [teach, setTeach] = useState(null)
+  const teachRef = useRef(null); teachRef.current = teach
   const pendingExRef = useRef(null), handExRef = useRef([]), readCardsRef = useRef(null)
   useEffect(() => { countExamples().then(n => setExCount(n || 0)) }, [])
   const metaRef = useRef({}), flagsRef = useRef([]), startedRef = useRef(null), recStartRef = useRef(null)
@@ -301,7 +306,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   } })
   const sendStateRef = useRef(sendState); sendStateRef.current = sendState
   const ctlRef = useRef(null)
-  useEffect(() => { sendState() }, [hand, guess, suggest, cloud, autoStatus, cost, saver, auto, tier, bury, jackAnswer, send, calib, status, seatAngles]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { sendState() }, [hand, guess, suggest, cloud, autoStatus, cost, saver, auto, tier, bury, jackAnswer, send, calib, status, seatAngles, teach]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Keep the phone awake: if its screen locks, the camera and the video to other screens stop
   useEffect(() => {
@@ -386,7 +391,15 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
             const newFace = m.white - whiteBaseRef.current > WHITE_GAIN
             showAuto(!autoRef.current ? 'off' : isHandOver(hh) ? 'over' : cloudBusyRef.current ? 'reading'
               : m.moving ? 'moving' : !armAway ? 'arm' : m.pending && newFace ? 'settling' : 'watching')
-            if (autoRef.current && !detectorRef.current && m.pending && newFace && !m.moving && now - m.lastMove > SETTLE_MS && armAway
+            const tc = teachRef.current
+            if (tc && tc.phase !== 'done') {
+              const still = !m.moving && now - m.lastMove > SETTLE_MS && armAway && now > tc.since
+              const over = m.white - tc.bgWhite
+              if (tc.phase === 'bg' && still) teachShotRef.current?.('bg', m.white)
+              else if (tc.phase === 'place' && still && m.pending && over > WHITE_GAIN) teachShotRef.current?.('card', m.white)
+              else if (tc.phase === 'clear' && still && over < WHITE_GAIN / 2) teachShotRef.current?.('cleared', m.white)
+            }
+            if (!tc && autoRef.current && !detectorRef.current && m.pending && newFace && !m.moving && now - m.lastMove > SETTLE_MS && armAway
               && now - lastReadRef.current > 1200 && !cloudBusyRef.current) readCardsRef.current?.('auto')
           }
           // card model, ~3×/s
@@ -504,6 +517,29 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
     if (top.score >= AUTO_SCORE && (!second || top.score - second.score > 0.2)) commit(top.card, 'model', top.conf)
     else setSuggest(ranked.slice(0, 3))
   }
+
+  // Teach mode steps (called from the camera loop)
+  const teachShotRef = useRef(null)
+  teachShotRef.current = (what, white) => {
+    const tc = teachRef.current, v = videoRef.current
+    if (!tc || !v?.videoWidth) return
+    motionRef.current?.consumed()
+    const step = tc.plan[tc.i]
+    const save = (kind, final) => { const { image, crop } = cropJpeg(v)
+      supabase?.from('cam_photos').insert({ id: crypto.randomUUID(), hand_key: tc.key, practice: true, kind, model: null, image, crop,
+        read: null, final, trick: tc.i, before: null, app_version: APP_VERSION }).then(({ error }) => { if (error) setTeach(t => t && { ...t, error: error.message }) }, () => {}) }
+    if (what === 'bg') { if (step?.cards.length === 1) save('teach_bg', []); setTeach({ ...tc, phase: 'place', bgWhite: white, since: performance.now() + 300 }) }
+    else if (what === 'card') { save('teach', step.cards); navigator.vibrate?.(60); setTeach({ ...tc, phase: 'clear', saved: tc.saved + 1, since: performance.now() + 600 }) }
+    else if (what === 'cleared') {
+      const i = tc.i + 1
+      setTeach(i >= tc.plan.length ? { ...tc, i, phase: 'done' } : { ...tc, i, phase: 'bg', since: performance.now() + 300 })
+    }
+  }
+  const startTeach = () => { setAuto(false); setTeach({ key: crypto.randomUUID(), plan: teachPlan(), i: 0, phase: 'bg', bgWhite: 0, saved: 0, since: performance.now() + 1500 }) }
+  const teachSkip = () => setTeach(t => t && (t.i + 1 >= t.plan.length ? { ...t, i: t.i + 1, phase: 'done' } : { ...t, i: t.i + 1, phase: 'bg', since: performance.now() + 500 }))
+  const teachRedo = () => setTeach(t => t && { ...t, phase: 'bg', since: performance.now() + 500 })
+  const teachView = teach && { i: teach.i, n: teach.plan.length, phase: teach.phase, saved: teach.saved, error: teach.error ?? null,
+    cards: teach.plan[teach.i]?.cards ?? [], how: teach.plan[teach.i]?.how ?? '' }
 
   // One photo → Claude → the rules engine decides which card is new and whose it is
   const readCards = async kind => {
@@ -668,7 +704,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
     over, bury, jq: jq ? { why: jq.why, options: jq.options } : null, jackPick,
     result: result ? { pickerPoints: result.pickerPoints, tier: getTierLabel(result), isLoner: result.isLoner, scores: preview } : null,
     send, canFinish: Boolean(result) && !send.busy,
-    hands: status.hands, calib: calib ? { who: order[calib.i] } : null, calibrated: Boolean(seatAngles),
+    hands: status.hands, calib: calib ? { who: order[calib.i] } : null, calibrated: Boolean(seatAngles), teach: teachView,
   })
   cmdRef.current = c => {
     const h = handRef.current
@@ -685,6 +721,9 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
       case 'bury': setBury(b => (b ?? []).includes(c.card) ? b.filter(x => x !== c.card) : [...(b ?? []), c.card].slice(-2)); break
       case 'jack': setJackAnswer(c.answer); break
       case 'finish': if (result && !send.busy) finish(); break
+      case 'teach': if (c.on) startTeach(); else setTeach(null); break
+      case 'teach_skip': teachSkip(); break
+      case 'teach_redo': teachRedo(); break
       case 'calibrate': if (status.hands === 'on') setCalib({ i: 0, angles: {}, since: performance.now() + 1000 }); break
       default:
     }
@@ -713,8 +752,9 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
           <span style={pill}>📷 {status.cam} · ✋ {status.hands} · 🃏 {detectorRef.current ? status.cards : auto ? (cloud.busy ? 'Claude reading…' : 'Claude reads') : 'tap entry'} · 📡 {screens ? `on ${screens} screen${screens > 1 ? 's' : ''}` : 'no screens yet'}</span>
           <span style={{ ...pill, background: recording ? '#dc2626' : pill.background }}>{recording ? '● REC' : ''}</span>
         </div>
+        {teachView && <div style={banner}><TeachPrompt t={teachView} /></div>}
         {calib && <div style={banner}>Calibrating: <b>{nameOf(order[calib.i])}</b>, reach to the middle</div>}
-        {!calib && next && <div style={banner}>Next: <b>{nameOf(next)}</b> · trick {hand.tricks.length} of 6</div>}
+        {!calib && !teach && next && <div style={banner}>Next: <b>{nameOf(next)}</b> · trick {hand.tricks.length} of 6</div>}
       </div>
 
       <div style={{ padding: 12, display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -723,6 +763,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
           <button className={`btn btn-sm ${recording ? 'btn-danger' : ''}`} onClick={toggleRecord} disabled={status.cam !== 'on'}>{recording ? '■ Stop recording' : '● Record'}</button>
           {videoUrl && <a className="btn btn-sm btn-success" href={videoUrl.url} download={`shed-${new Date().toISOString().slice(0, 16).replace(':', '')}.${videoUrl.ext}`}>⬇ Save video</a>}
           <button className="btn btn-sm" onClick={() => setCalib({ i: 0, angles: {}, since: performance.now() + 1000 })} disabled={status.hands !== 'on'}>✋ Calibrate seats{seatAngles ? ' ✓' : ''}</button>
+          <button className={`btn btn-sm ${teach ? 'btn-primary' : ''}`} onClick={() => teach ? setTeach(null) : startTeach()}>🎓 {teach ? 'Stop teaching' : 'Teach cards'}</button>
           <button className="btn btn-sm" onClick={() => setSaver(true)}>🔋 Saver</button>
           <button className="btn btn-sm" onClick={() => readCards('manual')} disabled={cloud.busy || over}>{cloud.busy ? 'Reading…' : '☁ Read now'}</button>
         </div>
@@ -1028,3 +1069,4 @@ const card = { background: 'var(--bg-surface)', border: '1px solid var(--border)
 const h2 = { fontWeight: 700, marginBottom: 6 }
 const pill = { background: 'rgba(0,0,0,0.6)', color: '#fff', padding: '3px 8px', borderRadius: 999 }
 const banner = { position: 'absolute', bottom: 8, left: '50%', transform: 'translateX(-50%)', background: 'rgba(0,0,0,0.7)', color: '#fff', padding: '6px 14px', borderRadius: 999, fontSize: 16, whiteSpace: 'nowrap' }
+

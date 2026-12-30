@@ -139,7 +139,10 @@ export function startViewer({ onStream, onStatus, onFrame }) {
 export function watchState(onState) {
   if (!supabase) return () => {}
   const ch = supabase.channel(STATE).on('broadcast', { event: 'state' }, ({ payload }) => onState(payload)).subscribe()
-  return () => { supabase.removeChannel(ch) }
+  const stop = () => { supabase.removeChannel(ch) }
+  /** Remote control: send one command to the camera phone. */
+  stop.send = cmd => ch.send({ type: 'broadcast', event: 'cmd', payload: cmd })
+  return stop
 }
 
 // ── Game link (practice copy): Game Night ⇄ camera phone ─────────────────────

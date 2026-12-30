@@ -268,10 +268,12 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   }, [])
 
   // Live feed for other screens (Supabase broadcast: no tables, nothing stored)
-  const channelRef = useRef(null)
+  const channelRef = useRef(null), cmdRef = useRef(null)
   useEffect(() => {
     if (!supabase) return
-    const ch = supabase.channel(STATE); ch.subscribe(); channelRef.current = ch
+    const ch = supabase.channel(STATE)
+    ch.on('broadcast', { event: 'cmd' }, ({ payload }) => cmdRef.current?.(payload))   // remote controls from Game Night
+    ch.subscribe(); channelRef.current = ch
     // Video + overlay to the app's camera window and /cam?watch
     // Small JPEG of what's on screen, for screens whose network blocks direct video
     const shot = document.createElement('canvas')
@@ -292,9 +294,11 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
     names: Object.fromEntries(order.map(p => [p, nameOf(p)])), hand: { ...hand, picker: hand.picker ?? guess?.pid ?? null },
     pickerGuessed: !hand.picker && Boolean(guess), next: expectedPlayer(hand), partner: hand.isLoner ? null : partnerOf({ ...hand, picker: hand.picker ?? guess?.pid }) ?? (!hand.picker && !guess ? playedBy(hand, 'JD') : null),
     practice: practice.length, at: Date.now(),
+    ctl: ctlRef.current?.() ?? null,
   } })
   const sendStateRef = useRef(sendState); sendStateRef.current = sendState
-  useEffect(() => { sendState() }, [hand, guess]) // eslint-disable-line react-hooks/exhaustive-deps
+  const ctlRef = useRef(null)
+  useEffect(() => { sendState() }, [hand, guess, suggest, cloud, autoStatus, cost, saver, auto, tier, bury, jackAnswer, send]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Camera + models
   useEffect(() => {
@@ -625,6 +629,33 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
   const next = expectedPlayer(hand)
   const trick = currentTrick(hand)
+  const restartHand = () => { setHand(newHand({ order })); setBury(null); setFlag(null); setGuess(null); setJackAnswer(null); setSuggest([]); watcherRef.current.reset() }
+  // What Game Night needs to drive this phone from across the table
+  ctlRef.current = () => ({
+    suggest: suggest.map(x => ({ card: x.card, score: x.score, multi: !!x.multi })), note: cloud.note, busy: cloud.busy, autoStatus,
+    cost: { reads: cost.reads, usd: cost.usd, right: cost.right, checked: cost.checked }, saver, auto, tier, flag,
+    over, bury, jq: jq ? { why: jq.why, options: jq.options } : null, jackPick,
+    result: result ? { pickerPoints: result.pickerPoints, tier: getTierLabel(result), isLoner: result.isLoner, scores: preview } : null,
+    send, canFinish: Boolean(result) && !send.busy,
+  })
+  cmdRef.current = c => {
+    const h = handRef.current
+    switch (c?.type) {
+      case 'read': readCards('manual'); break
+      case 'card': if (expectedPlayer(h) && !seenCards(h).includes(c.card)) commit(c.card, 'remote-tap'); break
+      case 'undo': if (seenCards(h).length) { setHand(undoPlay(h)); setFlag(null); setBury(null); flagsRef.current.push({ type: 'undo' }) } break
+      case 'picker': setHand(x => ({ ...x, picker: x.picker === c.pid ? null : c.pid })); break
+      case 'alone': setHand(x => ({ ...x, isLoner: !x.isLoner })); break
+      case 'restart': restartHand(); break
+      case 'saver': setSaver(!!c.on); break
+      case 'auto': setAuto(!!c.on); localStorage.setItem('shed_cam_auto', c.on ? '1' : '0'); break
+      case 'tier': if (['sonnet', 'haiku'].includes(c.tier)) { setTier(c.tier); localStorage.setItem('shed_cam_tier', c.tier) } break
+      case 'bury': setBury(b => (b ?? []).includes(c.card) ? b.filter(x => x !== c.card) : [...(b ?? []), c.card].slice(-2)); break
+      case 'jack': setJackAnswer(c.answer); break
+      case 'finish': if (result && !send.busy) finish(); break
+      default:
+    }
+  }
   const partner = partnerOf(settled ?? withPicker)
   const result = over && bury?.length === 2 && picker && settled ? handResult({ ...settled, bury }) : null
   const preview = result ? scoreFor(result) : null
@@ -757,7 +788,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
 
             <div style={{ display: 'flex', gap: 6 }}>
               <button className="btn btn-sm" onClick={() => { setHand(undoPlay(hand)); setFlag(null); setBury(null); flagsRef.current.push({ type: 'undo' }) }} disabled={!seenCards(hand).length}>↶ Undo last card</button>
-              <button className="btn btn-sm btn-ghost" onClick={() => { setHand(newHand({ order })); setBury(null); setFlag(null); setGuess(null); setJackAnswer(null); watcherRef.current.reset() }}>Restart hand</button>
+              <button className="btn btn-sm btn-ghost" onClick={restartHand}>Restart hand</button>
             </div>
 
             {over && (

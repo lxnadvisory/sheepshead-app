@@ -30,7 +30,7 @@ const STABLE_RUNS = 3          // detector must see a new card this many runs in
 const AUTO_SCORE = 0.6         // auto-accept a corrected read above this
 const CLAUDE_SURE = 0.8        // auto-play a Claude read at or above this confidence
 const MAX_READS = 70           // automatic Claude reads per hand, at most
-const WHITE_GAIN = 0.004       // share of the middle that must turn card-face white before a photo
+const WHITE_GAIN = 0.0025      // share of the middle that must turn card-face white before a photo
 const load = () => { try { return JSON.parse(localStorage.getItem(STORE)) ?? {} } catch { return {} } }
 
 export default function CameraPage() {
@@ -356,7 +356,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
             if (!m.moving) whiteBaseRef.current = Math.min(whiteBaseRef.current, m.white)
             whiteNowRef.current = m.white
             const newFace = m.white - whiteBaseRef.current > WHITE_GAIN
-            const overdue = seenCards(hh).length > 0 && now - lastReadRef.current > 20000   // safety net if the white check misses
+            const overdue = seenCards(hh).length > 0 && now - lastReadRef.current > 8000   // safety net if the white check misses
             showAuto(!autoRef.current ? 'off' : isHandOver(hh) ? 'over' : cloudBusyRef.current ? 'reading'
               : m.moving ? 'moving' : !armAway ? 'arm' : m.pending && (newFace || overdue) ? 'settling' : 'watching')
             if (autoRef.current && !detectorRef.current && m.pending && (newFace || overdue) && !m.moving && now - m.lastMove > SETTLE_MS && armAway

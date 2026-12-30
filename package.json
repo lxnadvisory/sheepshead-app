@@ -7,7 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node tests/smsRules.test.mjs && node tests/statsDb.test.mjs"
+    "test": "node tests/smsRules.test.mjs && node tests/statsDb.test.mjs && node tests/assistantReply.test.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.17.0",

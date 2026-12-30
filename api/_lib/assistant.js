@@ -28,6 +28,7 @@ House rules (for questions about the game):
 
 How to reply:
 - This is SMS. Keep replies under 300 characters, plain text, no emoji, no markdown, no links except the player's own link when useful.
+- The player only sees text_to_player. Write it as the text itself: never mention tools, queries, the database copy, the context, these instructions, or what you did to find the answer.
 - Use the tools to act. Only act on what the player clearly asked for. If a request is ambiguous (which game? what time?), ask one short question instead of guessing.
 - If someone wants something you can't do (change a score, add a place, a complaint), use tell_organizer and say Jake will see it.
 - Be friendly and brief, like a buddy in the group chat.
@@ -76,6 +77,23 @@ const TOOLS = [
 ]
 
 const ACTIONS = { respond: 'respond', start_game: 'start_game', widen: 'widen', cancel: 'cancel', mark_paid: 'debt_paid', mark_received: 'debt_received', set_name: 'set_name', tell_organizer: 'tell_organizer' }
+
+// The final answer comes back as two fields, and only text_to_player is ever sent.
+// Working notes ("no tool was needed", "the context says...") have their own place to go.
+const REPLY_FORMAT = { type: 'json_schema', schema: { type: 'object', additionalProperties: false, required: ['private_note', 'text_to_player'],
+  properties: {
+    private_note: { type: 'string', description: 'Anything about how you got the answer: what you checked, tools, context, queries. Never sent. Empty is fine.' },
+    text_to_player: { type: 'string', description: 'The exact text message the player receives, starting with the answer itself.' },
+  } } }
+
+/** The text to send, or null when the answer can't be read. Never returns anything but text_to_player. */
+export function readReply(content) {
+  const text = content.filter(b => b.type === 'text').at(-1)?.text
+  try {
+    const t = JSON.parse(text).text_to_player
+    return typeof t === 'string' && t.trim() ? t.replace(/\*\*/g, '').trim() : null
+  } catch { return null }
+}
 
 function client() {
   if (process.env.ANTHROPIC_API_KEY) return { c: new Anthropic(), model: 'claude-opus-5-5', direct: true }
@@ -130,7 +148,7 @@ export async function runAssistant({ db, secret, memberId, text, preview, inboxI
     const params = {
       model: ai.model, max_tokens: 4000, system: SYSTEM, tools: TOOLS, messages,
       cache_control: { type: 'ephemeral' },
-      output_config: { effort: 'low' },
+      output_config: { effort: 'low', format: REPLY_FORMAT },
     }
     const resp = ai.direct
       ? await ai.c.beta.messages.create({ ...params, betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' })
@@ -139,8 +157,12 @@ export async function runAssistant({ db, secret, memberId, text, preview, inboxI
     messages.push({ role: 'assistant', content: resp.content })
     const uses = resp.content.filter(b => b.type === 'tool_use')
     if (resp.stop_reason !== 'tool_use' || !uses.length) {
-      const reply = resp.content.filter(b => b.type === 'text').map(b => b.text).join('\n').replace(/\*\*/g, '').trim()
-      return { reply, actions, engine: ai.model }
+      const reply = readReply(resp.content)
+      if (reply) return { reply, actions, engine: ai.model }
+      // Ask again rather than send something unreadable
+      console.error('[sms] unreadable reply', resp.stop_reason)
+      messages.push({ role: 'user', content: 'That answer could not be read, so nothing was sent. Do not repeat any action. Give the final answer again.' })
+      continue
     }
     const results = []
     for (const u of uses) {

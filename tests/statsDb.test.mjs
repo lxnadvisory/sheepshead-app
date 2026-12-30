@@ -19,11 +19,11 @@ const rows = dir ? Object.fromEntries([['players', 'players_public'], ['sessions
 
 const db = buildStatsDb(rows), a = computeAnalytics(rows), name = fullNames(rows.players)
 const q = sql => JSON.parse(queryStats(db, sql)).rows
-const got = Object.fromEntries(q(`select player, sum(net) net, sum(played) hands, sum(role='picker') picks, sum(role='picker' and picker_won) wins, sum(cracked) cracks,
+const got = Object.fromEntries(q(`select player, sum(net) net, sum(played) hands, sum(role='picker') picks, sum(role='picker' and picker_won) wins, sum(cracked) cracks, sum(role='picker' and loner) loners,
   count(distinct case when played then night end) nights from results group by player`).map(r => [r.player, r]))
 for (const pid of a.ranking) {
   const p = a.players[pid], g = got[name[pid]]
-  assert.deepEqual([g.net, g.hands, g.picks, g.wins, g.cracks, g.nights], [p.net, p.hands, p.picks, p.pickWin.num, p.cracks, p.nights], name[pid])
+  assert.deepEqual([g.net, g.hands, g.picks, g.wins, g.cracks, g.nights, g.loners], [p.net, p.hands, p.picks, p.pickWin.num, p.cracks, p.nights, p.loners], name[pid])
 }
 assert.equal(q("select count(*) n from hands where type='normal'")[0].n, a.kpis.hands)
 assert.equal(q('select sum(won_night) n from night_results')[0].n, Object.values(a.players).reduce((s, p) => s + p.nightsWon, 0))

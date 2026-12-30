@@ -46,8 +46,9 @@ hands(hand_id, seq, night, year, month, weekday, table_no, hand_no, type, picker
   -- type: 'normal' | 'leaster' | 'pass' (all passed, re-dealt) | 'fup' (F-Up penalty). Use type='normal' for picking, partner, crack and blitz questions.
   -- result (picker side): 'SHED_CLEAN','HIGH_WIN','WIN' = picker won; 'BUMPED','NO_SCHNEIDER','NO_TRICKS' = picker lost. points = picker side card points.
   -- mult = total money multiplier. dealer is null when not recorded. A leaster's winner is the player with net > 0.
-results(hand_id, seq, night, year, month, weekday, table_no, hand_no, type, player, role, played, net, won, lost, cracked, recracked, black_blitz, red_blitz, seat, picker_won, mult)
-  -- one row per player per hand. net = dollars won (+) or lost (-) on that hand; sum(net) is always the player's money.
+results(hand_id, seq, night, year, month, weekday, table_no, hand_no, type, player, role, played, loner, net, won, lost, cracked, recracked, black_blitz, red_blitz, seat, picker_won, mult)
+  -- one row per player per hand. Count anything per player from here, not from hands (a few early hands have seating gaps), so it matches the app.
+  -- loner = 1 when the picker went alone (a player's loners: role='picker' and loner=1). net = dollars won (+) or lost (-) on that hand; sum(net) is always the player's money.
   -- role: 'picker','partner','defender','sat_out' for normal hands; 'leaster','pass','fup' otherwise.
   -- played = 1 only for normal hands they were in: use sum(played) for hands played. won/lost = net above/below 0 (a win or loss for that player's side).
   -- cracked / recracked / black_blitz / red_blitz = this player did it. seat = picking position 1 (first to pick) to 5 (last), null when the dealer wasn't recorded.
@@ -81,7 +82,7 @@ export function buildStatsDb(rows) {
   const when = ['hand_id integer', 'seq integer', 'night text', 'year integer', 'month integer', 'weekday text', 'table_no integer', 'hand_no integer', 'type text']
   const addHand = table('hands', [...when, 'picker text', 'partner text', 'loner integer', 'result text', 'picker_won integer', 'points real', 'mult real', 'doublers integer',
     'cracked integer', 'recracked integer', 'black_blitz integer', 'red_blitz integer', 'dealer text', 'smith_rule integer', 'offender text'])
-  const addResult = table('results', [...when, 'player text', 'role text', 'played integer', 'net real', 'won integer', 'lost integer',
+  const addResult = table('results', [...when, 'player text', 'role text', 'played integer', 'loner integer', 'net real', 'won integer', 'lost integer',
     'cracked integer', 'recracked integer', 'black_blitz integer', 'red_blitz integer', 'seat integer', 'picker_won integer', 'mult real'])
   const tables = {}
   hands.forEach((h, i) => {
@@ -100,7 +101,7 @@ export function buildStatsDb(rows) {
     for (const s of h.seats) {
       const role = !normal ? type : s.role === 'out' ? 'sat_out' : s.role === 'opp' ? 'defender' : s.role
       const played = normal && role !== 'sat_out'
-      addResult({ ...base, player: who(s.pid), role, played: bit(played), net: s.delta, won: bit(s.delta > 0), lost: bit(s.delta < 0),
+      addResult({ ...base, player: who(s.pid), role, played: bit(played), loner: bit(normal && h.isLoner), net: s.delta, won: bit(s.delta > 0), lost: bit(s.delta < 0),
         cracked: bit(played && h.crackers.includes(s.pid)), recracked: bit(played && h.recrackers.includes(s.pid)),
         black_blitz: bit(played && h.blitzColors[s.pid]?.black), red_blitz: bit(played && h.blitzColors[s.pid]?.red),
         seat: seat?.[s.pid], picker_won: normal ? bit(h.pickerWon) : null, mult: h.mult })

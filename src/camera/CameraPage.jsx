@@ -530,7 +530,12 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
       handExRef.current.push(info); pendingExRef.current = info; setExCount(n => n + 1)
 
       const now = handRef.current
-      const ranked = correctRead(now, cards)
+      // Overhead, the camera also sees cards in players' hands. Played cards sit near the middle, so prefer those.
+      const vmin = Math.min(v.videoWidth, v.videoHeight)
+      const dist = c => Math.hypot((c.x - 0.5) * v.videoWidth / vmin, (c.y - 0.5) * v.videoHeight / vmin)
+      const all = correctRead(now, cards).map(c => ({ ...c, dist: dist(c) }))
+      const near = all.filter(c => c.dist < 0.3)
+      const ranked = near.length ? near : all
       if (!ranked.length) {
         setCloud({ busy: false, note: cards.length ? `Last photo: Claude saw ${cards.map(c => cardLabel(c.card)).join(', ')}, nothing new.` : 'Last photo: Claude saw no face-up cards.' })
         return

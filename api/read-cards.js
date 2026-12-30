@@ -51,7 +51,7 @@ export default async function handler(req, res) {
       output_config: { effort: 'low', format: { type: 'json_schema', schema: SCHEMA } },
       messages: [{ role: 'user', content: [
         { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: image } },
-        { type: 'text', text: `Overhead photo of the middle of a Sheepshead table (32-card deck: 7 through ace, four suits). List every card lying FACE UP on the table (the current trick). Leave out face-down cards and cards held in hands. If a card is partly covered, still list it when you can read its rank and suit.${expect ? ` About ${expect} should be showing.` : ''}${hint ? ` Context: ${hint}` : ''} Reply with an empty list if no card is face up.` },
+        { type: 'text', text: `Overhead photo of the middle of a Sheepshead table (32-card deck: 7 through ace, four suits). List every card lying FACE UP and flat on the table in the middle pile (the current trick). Leave out face-down cards, and leave out every card a player is holding: overhead you will see fans of cards in players' hands near the edges of the photo, and those must NOT be listed. If a card is partly covered, still list it when you can read its rank and suit.${expect ? ` About ${expect} should be showing.` : ''}${hint ? ` Context: ${hint}` : ''} Reply with an empty list if no card is face up.` },
       ] }],
     })
     const usage = { input_tokens: resp.usage?.input_tokens ?? 0, output_tokens: resp.usage?.output_tokens ?? 0 }

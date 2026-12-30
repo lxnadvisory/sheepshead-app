@@ -1,0 +1,7 @@
+-- Applied live Dec 29 (Jake OK): the "X in, need 5" heads-up to the starter now
+-- goes out once, 2 days (48h) before the game, instead of 24h after it was created.
+-- Done by replacing this condition inside ss_tick():
+--   (g.created_at < now() - interval '24 hours' or g.starts_at < now() + interval '26 hours')
+-- with:
+--   g.starts_at < now() + interval '48 hours'
+-- Jan 7 game's short_alert_at was cleared so it gets the new heads-up on Jan 5.

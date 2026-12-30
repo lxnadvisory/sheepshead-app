@@ -297,7 +297,7 @@ begin
   end loop;
 
   for r in select g.id, g.started_by from public.ss_games g where g.status = 'open' and g.short_alert_at is null
-           and g.starts_at > now() and (g.created_at < now() - interval '24 hours' or g.starts_at < now() + interval '26 hours')
+           and g.starts_at > now() and g.starts_at < now() + interval '48 hours'
            and g.created_at < now() - interval '2 hours' loop
     update public.ss_games set short_alert_at = now() where id = r.id;
     perform public.ss_queue(r.started_by, 'short', public.ss_count(r.id, 'yes') || ' in for ' || public.ss_game_title(r.id)

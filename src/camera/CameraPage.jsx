@@ -298,7 +298,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
   } })
   const sendStateRef = useRef(sendState); sendStateRef.current = sendState
   const ctlRef = useRef(null)
-  useEffect(() => { sendState() }, [hand, guess, suggest, cloud, autoStatus, cost, saver, auto, tier, bury, jackAnswer, send]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { sendState() }, [hand, guess, suggest, cloud, autoStatus, cost, saver, auto, tier, bury, jackAnswer, send, calib, status, seatAngles]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Keep the phone awake: if its screen locks, the camera and the video to other screens stop
   useEffect(() => {
@@ -645,6 +645,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
     over, bury, jq: jq ? { why: jq.why, options: jq.options } : null, jackPick,
     result: result ? { pickerPoints: result.pickerPoints, tier: getTierLabel(result), isLoner: result.isLoner, scores: preview } : null,
     send, canFinish: Boolean(result) && !send.busy,
+    hands: status.hands, calib: calib ? { who: order[calib.i] } : null, calibrated: Boolean(seatAngles),
   })
   cmdRef.current = c => {
     const h = handRef.current
@@ -661,6 +662,7 @@ function Live({ order, seats, dealerIdx, nameOf, seatAngles, setSeatAngles, prac
       case 'bury': setBury(b => (b ?? []).includes(c.card) ? b.filter(x => x !== c.card) : [...(b ?? []), c.card].slice(-2)); break
       case 'jack': setJackAnswer(c.answer); break
       case 'finish': if (result && !send.busy) finish(); break
+      case 'calibrate': if (status.hands === 'on') setCalib({ i: 0, angles: {}, since: performance.now() + 1000 }); break
       default:
     }
   }

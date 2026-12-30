@@ -99,7 +99,7 @@ function Games({ state, run, busy }) {
           </div>
           <NewGameForm venues={state.venues} members={members} showStarter busy={busy}
             onSubmit={async (f) => {
-              await run('ss_admin_start_game', { p_member: f.starter, p_starts_at: f.starts_at, p_venue: f.venue, p_note: f.note, p_invite: f.invite, p_max: 7 }, 'Game started')
+              await run('ss_admin_start_game', { p_member: f.starter, p_starts_at: f.starts_at, p_venue: f.venue, p_note: f.note, p_invite: f.invite, p_max: 6 }, 'Game started')
               setCreating(false)
             }} />
         </div>

@@ -1,0 +1,11 @@
+-- Jan 2, 2027 (Jake's changes, applied live via execute_sql):
+-- 1. No "Add to calendar" link in any text (the "You're in" reply in ss_srv_inbound,
+--    the "promoted" text in ss__fill). Players get a real calendar invite instead.
+-- 2. "Game on!" (5 confirmed) goes only to the game's starter, not to everyone who's in.
+--    Organizers still get their FYI when a non-organizer's game is on.
+-- 3. New: ss_games.day_before_at. ss_tick texts everyone who's in, once, about 24 hours before
+--    a game that's on: "Game on tomorrow! Sheepshead <day time place>. In: <names>. Reply N ..."
+--    (skipped if the game is under 3 hours away). The 3-hour reminder is unchanged.
+alter table public.ss_games add column if not exists day_before_at timestamptz;
+-- Function bodies were edited in place with replace(); see the live definitions of
+-- ss_srv_inbound, ss__fill and ss_tick.
